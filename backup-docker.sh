@@ -23,10 +23,11 @@
 #            warning, label datacore.backup.stop=true
 # 2026-10-26 Refuses an unmounted BACKUPDIR like backup-docker-all (also when
 #            called alone), artefacts are written with umask 077
+# 2026-11-30 Unmounted BACKUPDIR is only a warning, the backup goes on
+#            (ALLOW_UNMOUNTED removed)
 #
 # Usage:   backup-docker {DOCKERCOMPOSE-PROJECTNAME} {BACKUPDIR} {BACKUPDURATIONDAYS}
 # Example: backup-docker 'datacorecloud' '/mnt/backup' 2 > /var/log/dataCoreBackupScript.log
-# Env:     ALLOW_UNMOUNTED=1 – back up even when BACKUPDIR is not a mount point
 #
 # Exit codes: 0  all artefacts written
 #             1  error, or at least one dump/volume failed or was skipped
@@ -342,16 +343,11 @@ fi
 
 # --- BACKUP DIRECTORIES ---
 BACKUPROOT="${2:-"/mnt/backup"}"
-# A missing CIFS/NFS mount would otherwise fill the local disk unnoticed.
-# BACKUPROOT may be a subdir of a mount; it must just not live on the root fs.
+# A missing CIFS/NFS mount fills the local disk: warn, but back up anyway.
+# BACKUPROOT may be a subdir of a mount; it should just not live on the root fs.
 BACKUPMOUNT=$(findmnt -n -o TARGET -T "$BACKUPROOT" 2>/dev/null || true)
 if [ -z "$BACKUPMOUNT" ] || [ "$BACKUPMOUNT" == "/" ]; then
-    if [ "${ALLOW_UNMOUNTED:-0}" == "1" ]; then
-        echo "⚠️  '${BACKUPROOT}' is not on a mounted backup filesystem – writing to the local disk (ALLOW_UNMOUNTED=1)."
-    else
-        echo "❌ '${BACKUPROOT}' is not on a mounted backup filesystem (missing or on '/'). Mount it, or set ALLOW_UNMOUNTED=1 to back up to the local disk."
-        exit 1
-    fi
+    echo "⚠️  Warning: '${BACKUPROOT}' is not on a mounted backup filesystem – writing to the local disk."
 fi
 BACKUPDIR="${BACKUPROOT}/${HOSTNAME}"
 PROJECTBACKUPDIR="${BACKUPDIR}/${PROJECTNAME}"

@@ -13,10 +13,11 @@
 #            PBS upload of this host's dir only, skip code 75
 # 2026-10-26 backup-docker checks the mount itself; the check here stays so
 #            an unmounted BACKUPDIR aborts once instead of failing every project
+# 2026-11-30 Unmounted BACKUPDIR is only a warning, the backup goes on
+#            (ALLOW_UNMOUNTED removed)
 #
 # Usage: backup-docker-all {BACKUPDIR} {BACKUPDURATIONDAYS} {PROXMOXBACKUP}
 # Example: backup-docker-all '/mnt/backup' 2 'root@pam@192.168.1.100:Backup-HDD' > /var/log/itpbackupscript.log
-# Env:     ALLOW_UNMOUNTED=1 – back up even when BACKUPDIR is not a mount point
 #
 # =======================================================================
 # Check if the script is run as root
@@ -56,16 +57,11 @@ echo "HOSTNAME=${HOSTNAME}"
 echo "CURRENTDATE=${TIMESTAMP}"
 echo "BACKUPDIR=${BACKUPDIR}"
 echo "BACKUPDURATIONDAYS=${BACKUPDURATIONDAYS}"
-# A missing CIFS/NFS mount would otherwise fill the local disk unnoticed.
-# BACKUPDIR may be a subdir of a mount; it must just not live on the root fs.
+# A missing CIFS/NFS mount fills the local disk: warn, but back up anyway.
+# BACKUPDIR may be a subdir of a mount; it should just not live on the root fs.
 BACKUPMOUNT=$(findmnt -n -o TARGET -T "$BACKUPDIR" 2>/dev/null || true)
 if [ -z "$BACKUPMOUNT" ] || [ "$BACKUPMOUNT" == "/" ]; then
-    if [ "${ALLOW_UNMOUNTED:-0}" == "1" ]; then
-        echo "⚠️  '${BACKUPDIR}' is not on a mounted backup filesystem – writing to the local disk (ALLOW_UNMOUNTED=1)."
-    else
-        echo "❌ '${BACKUPDIR}' is not on a mounted backup filesystem (missing or on '/'). Mount it, or set ALLOW_UNMOUNTED=1 to back up to the local disk."
-        exit 1
-    fi
+    echo "⚠️  Warning: '${BACKUPDIR}' is not on a mounted backup filesystem – writing to the local disk."
 fi
 # =======================================================================
 # Straight from docker ps: no inspect per container, which fails (and
