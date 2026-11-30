@@ -18,7 +18,8 @@
        --dry-run; on failure the current config and the running service
        stay untouched
     5. Stop the service, take over a legacy setup, deploy our config and the
-       source configs from logconfs\ (windows always, the rest on demand)
+       source configs from logconfs\ (windows always, the rest on demand;
+       a channel the host does not have or has disabled is left out)
     6. Point the Windows service at our config via the Service Control
        Manager, restart on failure
     7. Start and check that the agent delivers
@@ -69,11 +70,21 @@
 .PARAMETER Hmail
     Include the hMailServer logs (logconfs\hmail.conf).
 
+.PARAMETER Ntlm
+    Include the NTLM audit log Microsoft-Windows-NTLM/Operational
+    (logconfs\ntlm.conf), shipped to the windows_events stream. Independent of
+    -Dc: domain controllers and member servers (file servers) both log NTLM.
+    Skipped with a warning when the channel is missing or disabled. Re-run
+    without -Ntlm to stop shipping it.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install-log.ps1 -O2Host log.geek.ch -Hmail
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install-log.ps1 -O2Host log.geek.ch -Dc
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\install-log.ps1 -O2Host log.geek.ch -Dc -Ntlm
 
 .LINK
     https://github.com/dataCore/bash-scripts-collection
@@ -88,7 +99,8 @@ param(
     [string]$Vlan,
     [string]$FluentBitVersion,
     [switch]$Dc,
-    [switch]$Hmail
+    [switch]$Hmail,
+    [switch]$Ntlm
 )
 
 Set-StrictMode -Version Latest
@@ -116,6 +128,14 @@ $SourceDir   = Join-Path $PSScriptRoot 'logconfs'
 
 # Hand-made setups before 2026-10 kept their configs in the install directory
 $LegacyConfs = @('datacore.conf', 'datacore.conf.vendor-bak', 'windows.conf', 'dc.conf', 'hmail.conf')
+
+# Source configs selected by the switches. An optional one is skipped when
+# none of its channels can be read on this host; a required one stops the run.
+$Selected = @('windows.conf')
+if ($Dc)    { $Selected += 'dc.conf' }
+if ($Hmail) { $Selected += 'hmail.conf' }
+if ($Ntlm)  { $Selected += 'ntlm.conf' }
+$OptionalConfs = @('ntlm.conf')
 
 # --------------- Helpers ------------------------------------------------------
 function Write-Section([string]$Text) {
@@ -250,10 +270,7 @@ function Test-Preconditions {
     if (-not (Test-Path $SourceDir)) {
         Stop-Script "logconfs directory not found at $SourceDir."
     }
-    $needed = @('windows.conf')
-    if ($Dc)    { $needed += 'dc.conf' }
-    if ($Hmail) { $needed += 'hmail.conf' }
-    foreach ($f in $needed) {
+    foreach ($f in $Selected) {
         if (-not (Test-Path (Join-Path $SourceDir $f))) { Stop-Script "logconfs\$f is missing." }
     }
     $prev = $ErrorActionPreference
@@ -372,26 +389,44 @@ function Initialize-DataDir {
 # (error 15007), and --dry-run does not open channels, so the config validates
 # and the service dies on start. That silenced both DCs: File Replication
 # Service is gone where SYSVOL replicates with DFS-R. Copy a source config
-# with only the channels this host has; a missing one is a warning.
+# with only the channels this host has enabled; a missing or disabled one is
+# a warning. The script never enables a channel itself. Returns $false when
+# an optional config was skipped because none of its channels is usable.
 $script:SkippedChannels = @{}
-function Copy-SourceConf([string]$Source, [string]$Target) {
+function Copy-SourceConf([string]$Source, [string]$Target, [bool]$Optional) {
+    $name    = Split-Path $Source -Leaf
+    $skipped = $false
     $out = foreach ($line in (Get-Content -LiteralPath $Source -Encoding UTF8)) {
         if ($line -notmatch '^(\s*Channels\s+)(.+)$') { $line; continue }
-        $prefix = $Matches[1]
-        $wanted = $Matches[2].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-        $present = @($wanted | Where-Object { Get-WinEvent -ListLog $_ -ErrorAction SilentlyContinue })
-        foreach ($missing in ($wanted | Where-Object { $present -notcontains $_ })) {
-            if (-not $script:SkippedChannels.ContainsKey($missing)) {
-                $script:SkippedChannels[$missing] = $true
-                Write-Warn "Event log channel '$missing' does not exist on this host - left out of $(Split-Path $Source -Leaf)"
+        $prefix  = $Matches[1]
+        $wanted  = @($Matches[2].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $present = @()
+        foreach ($ch in $wanted) {
+            $log = Get-WinEvent -ListLog $ch -ErrorAction SilentlyContinue
+            if ($log -and $log.IsEnabled) { $present += $ch; continue }
+            if (-not $script:SkippedChannels.ContainsKey($ch)) {
+                $script:SkippedChannels[$ch] = $true
+                if ($log) {
+                    Write-Warn "Event log channel '$ch' is disabled on this host - left out of $name (enable: wevtutil sl `"$ch`" /e:true, then re-run)"
+                } else {
+                    Write-Warn "Event log channel '$ch' does not exist on this host - left out of $name"
+                }
             }
         }
         if ($present.Count -eq 0) {
-            Stop-Script "None of the channels in $(Split-Path $Source -Leaf) exist on this host ($($wanted -join ', '))."
+            if (-not $Optional) {
+                Stop-Script "None of the channels in $name can be read on this host ($($wanted -join ', '))."
+            }
+            $skipped = $true
         }
         $prefix + ($present -join ',')
     }
+    if ($skipped) {
+        if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target }
+        return $false
+    }
     Write-TextFile $Target (($out -join "`r`n") + "`r`n")
+    return $true
 }
 
 # Writes datacore.conf, datacore-secrets.conf and conf.d\ below $Root. Called
@@ -402,17 +437,19 @@ function Write-Configs([string]$Root) {
     $main    = Join-Path $Root 'datacore.conf'
     New-Item -ItemType Directory -Force -Path $confDir | Out-Null
 
-    $includes = @('windows.conf')
-    if ($Dc)    { $includes += 'dc.conf' }
-    if ($Hmail) { $includes += 'hmail.conf' }
-
     # Remove source configs that are no longer selected
-    Get-ChildItem -Path $confDir -Filter '*.conf' -File | Where-Object { $includes -notcontains $_.Name } | ForEach-Object {
+    Get-ChildItem -Path $confDir -Filter '*.conf' -File | Where-Object { $Selected -notcontains $_.Name } | ForEach-Object {
         Remove-Item $_.FullName
         Write-Info "Removed conf.d\$($_.Name) (not selected)"
     }
-    foreach ($f in $includes) {
-        Copy-SourceConf (Join-Path $SourceDir $f) (Join-Path $confDir $f)
+    $includes = @()
+    foreach ($f in $Selected) {
+        if (Copy-SourceConf (Join-Path $SourceDir $f) (Join-Path $confDir $f) ($OptionalConfs -contains $f)) {
+            $includes += $f
+        } elseif (-not $script:SkippedChannels.ContainsKey("conf:$f")) {
+            $script:SkippedChannels["conf:$f"] = $true
+            Write-Warn "$f skipped: none of its channels can be read on this host"
+        }
     }
 
     # The service account must be able to read the secrets; LocalSystem is
@@ -542,8 +579,8 @@ function Install-Config {
         Write-Info "Legacy configs in $dest (SYSTEM + Administrators only - may contain the old password)"
     }
 
-    $includes = Write-Configs $DataDir
-    foreach ($f in $includes) { Write-Ok "Deployed: conf.d\$f" }
+    $script:Deployed = @(Write-Configs $DataDir)
+    foreach ($f in $Deployed) { Write-Ok "Deployed: conf.d\$f" }
     Write-Ok "Credentials written to $SecretsConf (SYSTEM + Administrators only)"
     Write-Ok "Main config written to $DcConf"
     Write-Ok "Installer config $PkgConfDir\fluent-bit.conf left untouched"
@@ -642,9 +679,7 @@ function Start-Agent {
 # =============================================================================
 function Write-Summary {
     Write-Section 'Summary'
-    $active = @('windows')
-    if ($Dc)    { $active += 'dc' }
-    if ($Hmail) { $active += 'hmail' }
+    $active = @($Deployed | ForEach-Object { $_ -replace '\.conf$', '' })
 
     Write-Host ''
     Write-Host '  Fluent Bit setup complete.' -ForegroundColor Green
@@ -663,6 +698,9 @@ function Write-Summary {
     Write-Host ''
     Write-Info 'Verify in OpenObserve (from an admin host with UI access):'
     Write-Host "    https://$O2Host -> Logs -> windows_events -> host = '$env:COMPUTERNAME'"
+    if ($Deployed -contains 'ntlm.conf') {
+        Write-Host "    NTLM audit: windows_events -> channel = 'Microsoft-Windows-NTLM/Operational'"
+    }
     Write-Host ''
 }
 
