@@ -25,6 +25,8 @@
 #            called alone), artefacts are written with umask 077
 # 2026-11-30 Unmounted BACKUPDIR is only a warning, the backup goes on
 #            (ALLOW_UNMOUNTED removed)
+# 2026-12-02 Without a project argument the compose project is taken from the
+#            containers started in the current directory, not its name
 #
 # Usage:   backup-docker {DOCKERCOMPOSE-PROJECTNAME} {BACKUPDIR} {BACKUPDURATIONDAYS}
 # Example: backup-docker 'datacorecloud' '/mnt/backup' 2 > /var/log/dataCoreBackupScript.log
@@ -328,7 +330,19 @@ GITLAB_BACKUP_CACHE="/mnt/backup-cache/gitlab-backup"
 # --- VARIABLES ---
 HOSTNAME="$(hostname)"
 TIMESTAMP=$(date +"%Y%m%d_%H%M")
-PROJECTNAME=$(echo "${1:-$(basename "$PWD")}" | tr '[:upper:]' '[:lower:]')
+# Compose project of the current directory: the project name can differ from
+# the directory name ('name:' in the compose file, COMPOSE_PROJECT_NAME), so
+# it is taken from the containers started here; directory name as fallback.
+project_from_pwd() {
+    local dir name
+    for dir in "$PWD" "$(pwd -P)"; do
+        name=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=${dir}" \
+            --format '{{.Label "com.docker.compose.project"}}' | { grep -v '^$' || true; } | sort -u | head -n 1)
+        [ -n "$name" ] && { echo "$name"; return; }
+    done
+    basename "$PWD"
+}
+PROJECTNAME=$(echo "${1:-$(project_from_pwd)}" | tr '[:upper:]' '[:lower:]')
 BACKUPDURATIONDAYS=${3:-2}
 FAILURES=()
 CURRENT_PART=""

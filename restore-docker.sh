@@ -25,6 +25,8 @@
 #            healthy, token from the archive. Timeouts configurable.
 # 2026-11-24 Volume: archives from backup-docker hold the content of _data,
 #            extract them into _data (older archives with _data/ still work)
+# 2026-12-02 Without a project argument the compose project is taken from the
+#            containers started in the current directory, not its name
 #
 # INFO: Run from the docker-compose project directory, e.g.:
 #       cd /etc/docker-compose/datacoreipam/
@@ -318,9 +320,21 @@ GITLAB_BACKUP_CACHE="/mnt/backup-cache/gitlab-backup"
 
 # --- VARIABLES ---
 HOSTNAME="$(hostname)"
+# Compose project of the current directory: the project name can differ from
+# the directory name ('name:' in the compose file, COMPOSE_PROJECT_NAME), so
+# it is taken from the containers started here; directory name as fallback.
+project_from_pwd() {
+    local dir name
+    for dir in "$PWD" "$(pwd -P)"; do
+        name=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=${dir}" \
+            --format '{{.Label "com.docker.compose.project"}}' | { grep -v '^$' || true; } | sort -u | head -n 1)
+        [ -n "$name" ] && { echo "$name"; return; }
+    done
+    basename "$PWD"
+}
 # Lower-cased like backup-docker does, otherwise a project dir such as
 # 'godlessDescentWeb' never matches its files '..._godlessdescentweb.*'.
-PROJECTNAME=$(basename "$PWD" | tr '[:upper:]' '[:lower:]')
+PROJECTNAME=$(project_from_pwd | tr '[:upper:]' '[:lower:]')
 BACKUPDIR="${1:-"/mnt/backup"}/${HOSTNAME}/${PROJECTNAME}"
 DOCKERROOTDIR=$(docker info --format '{{ .DockerRootDir }}')
 TIMEOUT="${RESTORE_TIMEOUT:-180}"                # Max wait time in seconds

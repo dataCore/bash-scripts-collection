@@ -21,8 +21,20 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+# Compose project of the current directory: the project name can differ from
+# the directory name ('name:' in the compose file, COMPOSE_PROJECT_NAME), so
+# it is taken from the containers started here; directory name as fallback.
+project_from_pwd() {
+    local dir name
+    for dir in "$PWD" "$(pwd -P)"; do
+        name=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=${dir}" \
+            --format '{{.Label "com.docker.compose.project"}}' | { grep -v '^$' || true; } | sort -u | head -n 1)
+        [ -n "$name" ] && { echo "$name"; return; }
+    done
+    basename "$PWD"
+}
 # Get docker-compose project name from variable or from current directory (lower case)
-PROJECTNAME=$(echo "${1:-$(basename "$PWD")}" | tr '[:upper:]' '[:lower:]')
+PROJECTNAME=$(echo "${1:-$(project_from_pwd)}" | tr '[:upper:]' '[:lower:]')
 AUTO=""
 case "${2:-}" in
     "") ;;
