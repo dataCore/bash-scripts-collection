@@ -26,12 +26,16 @@
 # 2026-11-24 Volume: archives from backup-docker hold the content of _data,
 #            extract them into _data (older archives with _data/ still work)
 # 2026-12-02 Without a project argument the compose project is taken from the
-#            containers started in the current directory, not its name
+#            containers started in the current directory, not its name;
+#            several backups in one run (e.g. 1-3, 1,4 or 1-3 5)
 #
 # INFO: Run from the docker-compose project directory, e.g.:
 #       cd /etc/docker-compose/datacoreipam/
 # Usage:   restore-docker {BACKUPDIR}
 # Example: restore-docker '/mnt/backup'
+# Choice:  one number, or several as a list and/or range: 1-3, 1,4, 1-3 5.
+#          Several are restored one after the other in list order; the first
+#          failure stops the run.
 # Env:     RESTORE_TIMEOUT (default 180 s) – wait for a service to be ready
 #          RESTORE_GITLAB_TIMEOUT (default 900 s) – the same for GitLab
 # ============================================================================
@@ -379,6 +383,19 @@ fi
 
 # =======================================================================
 # SHOW AVAILABLE BACKUPS & LET USER CHOOSE
+# With several choices the script calls itself once per backup and passes
+# the file in RESTORE_FILE; that run skips the menu.
+if [ -n "${RESTORE_FILE:-}" ]; then
+    case "$RESTORE_FILE" in
+        "$BACKUPDIR"/*) ;;
+        *) echo "❌ RESTORE_FILE is not in $BACKUPDIR: $RESTORE_FILE"; exit 1 ;;
+    esac
+    if [ ! -f "$RESTORE_FILE" ]; then
+        echo "❌ Backup file not found: $RESTORE_FILE"
+        exit 1
+    fi
+    SELECTED="$RESTORE_FILE"
+else
 echo ""
 echo "📦 Available backups for project '${PROJECTNAME}':"
 
@@ -433,13 +450,58 @@ if [ "${#OPTIONS[@]}" -eq 0 ]; then
 fi
 
 echo ""
-read -r -p "❓ Choose which backup to restore [1-$(( i - 1 ))]: " CHOICE
-NORMALIZED_CHOICE=$(( 10#$CHOICE ))
-SELECTED="${OPTIONS[$NORMALIZED_CHOICE]:-}"
+read -r -p "❓ Choose which backup(s) to restore [1-$(( i - 1 )), e.g. 1-3 or 1,4]: " CHOICE
 
-if [ -z "$SELECTED" ]; then
-    echo "❌ Invalid selection: $CHOICE"
+# Expand '1-3,5 7' into the selected files, in the order given, no duplicates
+SELECTION=()
+declare -A PICKED
+for token in ${CHOICE//,/ }; do
+    if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+        from=$(( 10#${BASH_REMATCH[1]} )); to=$(( 10#${BASH_REMATCH[2]} ))
+    elif [[ "$token" =~ ^[0-9]+$ ]]; then
+        from=$(( 10#$token )); to=$from
+    else
+        echo "❌ Invalid selection: $CHOICE"
+        exit 1
+    fi
+    if [ "$from" -gt "$to" ] || [ -z "${OPTIONS[$from]:-}" ] || [ -z "${OPTIONS[$to]:-}" ]; then
+        echo "❌ Invalid selection: $token"
+        exit 1
+    fi
+    for (( n = from; n <= to; n++ )); do
+        [ -n "${PICKED[$n]:-}" ] && continue
+        PICKED[$n]=1
+        SELECTION+=("${OPTIONS[$n]}")
+    done
+done
+
+if [ "${#SELECTION[@]}" -eq 0 ]; then
+    echo "❌ Nothing selected."
     exit 1
+fi
+
+if [ "${#SELECTION[@]}" -gt 1 ]; then
+    echo ""
+    echo "📋 Restoring ${#SELECTION[@]} backups in this order:"
+    for f in "${SELECTION[@]}"; do echo "   - $(basename "$f")"; done
+    SELF=$(readlink -f "${BASH_SOURCE[0]}")
+    n=0
+    for f in "${SELECTION[@]}"; do
+        (( ++n ))
+        echo ""
+        echo "===============> [${n}/${#SELECTION[@]}] $(basename "$f")"
+        if ! RESTORE_FILE="$f" "$SELF" "$@"; then
+            echo ""
+            echo "❌ Restore of $(basename "$f") failed – stopped. Not restored:"
+            for rest in "${SELECTION[@]:n}"; do echo "   - $(basename "$rest")"; done
+            exit 1
+        fi
+    done
+    echo ""
+    echo "✅ All ${#SELECTION[@]} backups restored."
+    exit 0
+fi
+SELECTED="${SELECTION[0]}"
 fi
 
 # =======================================================================
