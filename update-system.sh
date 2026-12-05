@@ -16,6 +16,7 @@
 # 2026-10-30 Remove old kernels first when /boot runs out of space
 # 2026-10-30 Warn when no *-security repository is configured
 # 2026-11-11 Derive the /boot space requirement from the installed kernels
+# 2026-12-05 Restart Docker when the upgrade wiped its firewall rules
 #
 # =======================================================================
 # START script
@@ -234,6 +235,20 @@ if ! grep -q 'sid' /etc/debian_version 2>/dev/null &&
     echo "    Run 'fix-apt-sources' to see the fix, 'fix-apt-sources --apply' to apply it."
 fi
 
+# An upgrade of nftables (or iptables) restarts nftables.service, and the
+# usual /etc/nftables.conf starts with "flush ruleset": Docker's NAT and
+# forwarding rules are gone, containers lose all outbound connections while
+# inbound traffic from a host-network proxy still works. dockerd recreates
+# them only on its own restart. Count Docker's rules before the upgrade and
+# compare afterwards.
+docker_fw_rules() {
+    { nft list ruleset 2>/dev/null || iptables-save 2>/dev/null; } | grep -ci docker
+}
+DOCKER_FW_BEFORE=0
+if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker; then
+    DOCKER_FW_BEFORE=$(docker_fw_rules)
+fi
+
 # Install upgrades and kernel updates. Locally modified conffiles are kept
 # instead of stopping at the prompt; a running apt (unattended-upgrades) is
 # waited for instead of failing on the lock.
@@ -249,6 +264,18 @@ fi
 echo "Cleaning up..."
 apt-get autoremove -y
 apt-get clean -y
+
+# Docker's firewall rules vanished during the upgrade (see above): restart
+# dockerd so it recreates them. This restarts every container; the lock
+# above keeps backup-docker-all and update-docker-all out of the way.
+if [ "$DOCKER_FW_BEFORE" -gt 0 ] && [ "$(docker_fw_rules)" -eq 0 ]; then
+    echo "[!] Docker firewall rules were removed during the upgrade (nftables restarted?). Restarting Docker..."
+    if systemctl restart docker && [ "$(docker_fw_rules)" -gt 0 ]; then
+        echo "[✓] Docker restarted, firewall rules restored."
+    else
+        echo "[!] Warning: Docker firewall rules still missing. Check: systemctl status docker; nft list ruleset"
+    fi
+fi
 
 # Check if a reboot is required
 if reboot_due; then
