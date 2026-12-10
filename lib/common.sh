@@ -44,7 +44,8 @@ print_header() {
     pad=$(( width - ${#title} ))
     (( pad < 0 )) && pad=0
     left=$(( pad / 2 ))
-    clear
+    # install-linux runs several scripts in a row and keeps their output
+    [[ "${DATACORE_NO_CLEAR:-}" == 1 ]] || clear
     echo -e "${CYAN}${BOLD}"
     echo "  ╔$(printf '═%.0s' $(seq 1 "$width"))╗"
     printf '  ║%*s%s%*s║\n' "$left" "" "$title" "$(( pad - left ))" ""
@@ -56,6 +57,12 @@ print_section() {
     echo ""
     echo -e "${BLUE}${BOLD}▶ $1${NC}"
     echo -e "${BLUE}$(printf '─%.0s' {1..60})${NC}"
+}
+
+# Fully installed? `dpkg -l` also succeeds for removed packages whose config
+# is still on disk (state "rc"), which would skip a needed install.
+pkg_installed() {
+    [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" == "install ok installed" ]]
 }
 
 # apt-get update that only warns: a broken third-party repository must not
@@ -72,5 +79,84 @@ apt_update() {
     warn "apt-get update reported errors — likely a broken third-party repo:"
     grep -E '^(E|W):' "$errfile" | sed 's/^/      /' || sed 's/^/      /' "$errfile"
     rm -f "$errfile"
+    return 0
+}
+
+# =============================================================================
+# ifupdown config parser (install-docker, install-network, install-linux)
+# =============================================================================
+
+# Print what ifupdown configures for <iface>, reading
+# <root>/etc/network/interfaces and every file it sources. One record a line:
+#   file <file>             every file read, also those without <iface>
+#   iface <method> <file>   "iface <iface> inet <method>"
+#   iface6 <method> <file>  "iface <iface> inet6 <method>"
+#   auto <file>             "auto" or "allow-auto" lists <iface>
+#   hotplug <file>          "allow-hotplug" lists <iface>
+# <file> is the path on the host, without <root>.
+ifupdown_scan() {
+    local root="$1" iface="$2"
+    local -A scan_seen=()
+    ifupdown_scan_file "$root" "$iface" /etc/network/interfaces
+}
+
+# One file of ifupdown_scan; its scan_seen stops source loops. "source" takes
+# a path or glob, "source-directory" a directory whose file names match
+# ^[a-zA-Z0-9_-]+$ (as run-parts). Relative paths start at the directory of
+# the file that sources them.
+ifupdown_scan_file() {
+    local root="$1" iface="$2" file="$3"
+    [[ -z "${scan_seen[$file]:-}" ]] || return 0
+    scan_seen[$file]=1
+    [[ -f "${root}${file}" && -r "${root}${file}" ]] || return 0
+    echo "file ${file}"
+
+    local raw line="" kw target f
+    local -a w matches
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+        # A trailing backslash continues the line
+        if [[ "$raw" == *\\ ]]; then line+="${raw%\\} "; continue; fi
+        line+="$raw"
+        read -r -a w <<< "$line"
+        line=""
+        [[ ${#w[@]} -gt 0 && "${w[0]}" != \#* ]] || continue
+        kw="${w[0]}"
+        case "$kw" in
+            auto|allow-auto|allow-hotplug)
+                for f in "${w[@]:1}"; do
+                    [[ "$f" == "$iface" ]] || continue
+                    if [[ "$kw" == allow-hotplug ]]; then echo "hotplug ${file}"; else echo "auto ${file}"; fi
+                done
+                ;;
+            iface)
+                if [[ "${w[1]:-}" == "$iface" && "${w[2]:-}" == inet ]]; then
+                    echo "iface ${w[3]:-unknown} ${file}"
+                elif [[ "${w[1]:-}" == "$iface" && "${w[2]:-}" == inet6 ]]; then
+                    echo "iface6 ${w[3]:-unknown} ${file}"
+                fi
+                ;;
+            source|source-directory)
+                target="${w[1]:-}"
+                [[ -n "$target" ]] || continue
+                [[ "$target" == /* ]] || target="$(dirname "$file")/${target}"
+                if [[ "$kw" == source ]]; then
+                    # Expand the glob below <root>: $target unquoted on purpose
+                    shopt -s nullglob
+                    # shellcheck disable=SC2206
+                    matches=( "${root}"${target} )
+                    shopt -u nullglob
+                    for f in "${matches[@]}"; do
+                        [[ -f "$f" ]] || continue
+                        ifupdown_scan_file "$root" "$iface" "${f#"$root"}"
+                    done
+                else
+                    for f in "${root}${target}"/*; do
+                        [[ -f "$f" && "$(basename "$f")" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
+                        ifupdown_scan_file "$root" "$iface" "${f#"$root"}"
+                    done
+                fi
+                ;;
+        esac
+    done < "${root}${file}"
     return 0
 }

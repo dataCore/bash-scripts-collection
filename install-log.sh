@@ -50,7 +50,10 @@
 #
 # Optional overrides (otherwise prompted / auto-detected):
 #   --user <email>    OpenObserve ingest user
-#   --pass <secret>   OpenObserve ingest password (avoid on shared shells)
+#   --pass <secret>   OpenObserve ingest password (avoid on shared shells;
+#                     better: $O2_PASSWORD in the environment). Without both,
+#                     the password stored for the same user is kept, on a
+#                     terminal after a prompt where Enter keeps it.
 #   --vlan <id>       Override auto-detected VLAN
 #   --org <name>      OpenObserve organization (default: default)
 #   -h, --help        Show this help
@@ -198,6 +201,17 @@ step_detect_network() {
     ok "Target:       ${BOLD}https://${O2_HOST}${NC} (org: ${O2_ORG})"
 }
 
+# A value from datacore.env, unescaped: the file quotes it and escapes only
+# \" and \\ (see step_deploy_config), which is all systemd interprets.
+env_value() {
+    local line
+    line=$(grep -m1 "^$1=" "$DC_ENV" 2>/dev/null) || return 0
+    line="${line#*=}"
+    line="${line#\"}"
+    line="${line%\"}"
+    printf '%s' "$line" | sed 's/\\\(.\)/\1/g'
+}
+
 # =============================================================================
 # Step 1 — Credentials
 # =============================================================================
@@ -211,12 +225,30 @@ step_get_credentials() {
         ok "User: ${O2_USER} (from --user)"
     fi
 
-    if [[ -z "$O2_PASSWD" ]]; then
-        read -rsp "  OpenObserve password: " O2_PASSWD
-        echo ""
+    # Password: --pass, else $O2_PASSWORD, else the one stored for the same
+    # user in datacore.env (on a terminal: Enter keeps it), else a prompt
+    local stored=""
+    [[ -r "$DC_ENV" && "$(env_value o2_user)" == "$O2_USER" ]] && stored=$(env_value o2_passwd)
+    if [[ -n "$O2_PASSWD" ]]; then
+        ok "Password: (from --pass)"
+    elif [[ -n "${O2_PASSWORD:-}" ]]; then
+        O2_PASSWD="$O2_PASSWORD"
+        ok "Password: (from \$O2_PASSWORD)"
+    elif [[ -n "$stored" && ! -t 0 ]]; then
+        O2_PASSWD="$stored"
+        ok "Password: stored for ${O2_USER} kept"
+    elif [[ -t 0 ]]; then
+        if [[ -n "$stored" ]]; then
+            read -rsp "  OpenObserve password (Enter = keep stored): " O2_PASSWD
+            echo ""
+            [[ -n "$O2_PASSWD" ]] || { O2_PASSWD="$stored"; ok "Password: stored for ${O2_USER} kept"; }
+        else
+            read -rsp "  OpenObserve password: " O2_PASSWD
+            echo ""
+        fi
         [[ -n "$O2_PASSWD" ]] || die "Password cannot be empty."
     else
-        ok "Password: (from --pass)"
+        die "No password: use \$O2_PASSWORD or --pass (no terminal to ask)."
     fi
 
     echo ""

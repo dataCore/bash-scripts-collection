@@ -94,12 +94,6 @@ usage() {
     exit "${1:-0}"
 }
 
-# Fully installed? `dpkg -l` also succeeds for removed packages whose config
-# is still on disk (state "rc"), which would skip a needed install.
-pkg_installed() {
-    [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" == "install ok installed" ]]
-}
-
 # Network helpers in Python (ipaddress module), called as
 #   python3 -c "$NET_PY" <command> [args...]
 # Commands:
@@ -354,76 +348,6 @@ ensure_python3() {
 # Step 0b — Boot Network Check (check only, never changes the network)
 # =============================================================================
 
-# Print what ifupdown configures for <iface>, reading
-# <root>/etc/network/interfaces and every file it sources. One record a line:
-#   iface <method> <file>   "iface <iface> inet <method>" (inet6 is ignored)
-#   auto <file>             "auto" or "allow-auto" lists <iface>
-#   hotplug <file>          "allow-hotplug" lists <iface>
-# <file> is the path on the host, without <root>.
-ifupdown_scan() {
-    local root="$1" iface="$2"
-    local -A scan_seen=()
-    ifupdown_scan_file "$root" "$iface" /etc/network/interfaces
-}
-
-# One file of ifupdown_scan; its scan_seen stops source loops. "source" takes
-# a path or glob, "source-directory" a directory whose file names match
-# ^[a-zA-Z0-9_-]+$ (as run-parts). Relative paths start at the directory of
-# the file that sources them.
-ifupdown_scan_file() {
-    local root="$1" iface="$2" file="$3"
-    [[ -z "${scan_seen[$file]:-}" ]] || return 0
-    scan_seen[$file]=1
-    [[ -f "${root}${file}" && -r "${root}${file}" ]] || return 0
-
-    local raw line="" kw target f
-    local -a w matches
-    while IFS= read -r raw || [[ -n "$raw" ]]; do
-        # A trailing backslash continues the line
-        if [[ "$raw" == *\\ ]]; then line+="${raw%\\} "; continue; fi
-        line+="$raw"
-        read -r -a w <<< "$line"
-        line=""
-        [[ ${#w[@]} -gt 0 && "${w[0]}" != \#* ]] || continue
-        kw="${w[0]}"
-        case "$kw" in
-            auto|allow-auto|allow-hotplug)
-                for f in "${w[@]:1}"; do
-                    [[ "$f" == "$iface" ]] || continue
-                    if [[ "$kw" == allow-hotplug ]]; then echo "hotplug ${file}"; else echo "auto ${file}"; fi
-                done
-                ;;
-            iface)
-                if [[ "${w[1]:-}" == "$iface" && "${w[2]:-}" == inet ]]; then
-                    echo "iface ${w[3]:-unknown} ${file}"
-                fi
-                ;;
-            source|source-directory)
-                target="${w[1]:-}"
-                [[ -n "$target" ]] || continue
-                [[ "$target" == /* ]] || target="$(dirname "$file")/${target}"
-                if [[ "$kw" == source ]]; then
-                    # Expand the glob below <root>: $target unquoted on purpose
-                    shopt -s nullglob
-                    # shellcheck disable=SC2206
-                    matches=( "${root}"${target} )
-                    shopt -u nullglob
-                    for f in "${matches[@]}"; do
-                        [[ -f "$f" ]] || continue
-                        ifupdown_scan_file "$root" "$iface" "${f#"$root"}"
-                    done
-                else
-                    for f in "${root}${target}"/*; do
-                        [[ -f "$f" && "$(basename "$f")" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
-                        ifupdown_scan_file "$root" "$iface" "${f#"$root"}"
-                    done
-                fi
-                ;;
-        esac
-    done < "${root}${file}"
-    return 0
-}
-
 # Findings are shown at once and repeated in the summary
 netcheck_warn() { NETCHECK_WARN+=("$1"); warn "$1"; }
 netcheck_info() { NETCHECK_INFO+=("$1"); info "$1"; }
@@ -543,16 +467,21 @@ step_check_boot_network() {
 
     [[ ${#NETCHECK_WARN[@]} -eq 0 ]] || NETCHECK_STATE="warnings"
 
-    # --- Manual fix, in the order that keeps dhcpcd from stripping the
-    # hand-written resolv.conf again (it does so when it stops)
+    # --- Manual fix. dhcpcd strips its nameservers when ifdown runs on a
+    # dhcp stanza (at shutdown), so the stanza must be static before the
+    # reboot; then a resolv.conf written beforehand survives it.
     if ! $ifupdown; then
         if $need_resolv; then
             netcheck_info "Set the DNS servers in the tool that manages ${iface}; it generates /etc/resolv.conf"
         fi
         return 0
     fi
-    local s=0 nl='\\n' line lines=""
+    local s=0 nl='\\n' line lines="" dns=""
     if $need_static; then
+        for n in "${ns_usable[@]}"; do dns+="${dns:+,}${n}"; done
+        netcheck_fix "h:All in one: install-network writes the static config, removes dhcpcd-base and writes /etc/resolv.conf:"
+        netcheck_fix "c:install-network --iface ${iface} --address ${addr:-<address>/<prefix>} --gateway ${gw:-<gateway>} --dns ${dns:-<dns-server>} && reboot"
+        netcheck_fix "h:Or by hand:"
         netcheck_fix "h:$(( ++s )). In ${def_file}, replace the stanza of ${iface} with:"
         netcheck_fix "c:auto ${iface}"
         netcheck_fix "c:iface ${iface} inet static"
@@ -569,10 +498,6 @@ step_check_boot_network() {
         netcheck_fix "h:$(( ++s )). Remove the DHCP client, nothing needs it with a static config:"
         netcheck_fix "c:apt-get purge dhcpcd-base"
     fi
-    if $need_static; then
-        netcheck_fix "h:$(( ++s )). Reboot, so ${iface} comes up static$($need_purge && echo ' without dhcpcd'):"
-        netcheck_fix "c:reboot"
-    fi
     if $need_resolv; then
         for line in "${search[@]}"; do lines+=" '${line}'"; done
         if [[ ${#ns_usable[@]} -gt 0 ]]; then
@@ -582,6 +507,11 @@ step_check_boot_network() {
         fi
         netcheck_fix "h:$(( ++s )). Write /etc/resolv.conf by hand:"
         netcheck_fix "c:printf '%s${nl}'${lines} > /etc/resolv.conf"
+    fi
+    if $need_static; then
+        netcheck_fix "h:$(( ++s )). Reboot, so ${iface} comes up static:"
+        netcheck_fix "c:reboot"
+    elif $need_resolv; then
         netcheck_fix "h:$(( ++s )). Restart Docker, so the containers get the nameservers (restarts every container):"
         netcheck_fix "c:systemctl restart docker"
     fi
