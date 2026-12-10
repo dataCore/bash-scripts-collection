@@ -31,7 +31,7 @@ jobs:
           done
       - name: shellcheck
         # -x follows the `source` of lib/common.sh
-        run: shellcheck --version && shellcheck -x *.sh lib/*.sh
+        run: shellcheck --version && shellcheck -x *.sh lib/*.sh profiles/*.conf
 
   psscriptanalyzer:
     runs-on: ubuntu-latest
