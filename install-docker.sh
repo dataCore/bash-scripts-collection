@@ -12,15 +12,27 @@
 # What this script does:
 #   1. Detect primary IP → use the standard Docker pool, or keep the
 #      address pools already in daemon.json
-#   2. Install prerequisites + nfs-common
-#   3. Add Docker's official apt repository
-#   4. Install Docker CE, CLI, containerd, compose plugin — only what is
+#   2. Check the boot network config (check only, never changes it): warn
+#      when Docker may start before /etc/resolv.conf has a nameserver
+#   3. Install prerequisites + nfs-common
+#   4. Add Docker's official apt repository
+#   5. Install Docker CE, CLI, containerd, compose plugin — only what is
 #      missing; package updates are left to update-system
-#   5. Merge our keys into /etc/docker/daemon.json (subnets, IPv6, logging)
-#   6. Enable & start Docker — restart only when daemon.json changed or
+#   6. Merge our keys into /etc/docker/daemon.json (subnets, IPv6, logging)
+#   7. Enable & start Docker — restart only when daemon.json changed or
 #      Docker was just installed (live-restore is off, so a restart stops
 #      every container)
-#   7. Verify installation
+#   8. Verify installation
+#
+# Boot network check (ifupdown hosts only; netplan, NetworkManager and
+# systemd-networkd hosts are skipped): on the interface of the default route,
+# "iface <if> inet dhcp" and "allow-hotplug <if>" without "auto <if>" let
+# dockerd start its containers before the DHCP client has written
+# /etc/resolv.conf (network-online.target does not wait for hotplug
+# interfaces, and dhcpcd removes its nameservers on shutdown). Docker then
+# falls back to 127.0.0.1/::1 and DNS fails in every container until it is
+# restarted. Also warns when /etc/resolv.conf has no usable nameserver.
+# Each finding comes with the manual fix; the result never stops the install.
 #
 # Address pool: 172.16.0.0/16 (networks of /24) + fd00:172:16::/64 on every
 # host. Container networks stay local to the host (outgoing traffic is
@@ -59,6 +71,13 @@ POOLS_EXISTING=false    # daemon.json already defines default-address-pools
 APT_UPDATED=false       # apt-get update ran during this invocation
 DOCKER_FRESH=false      # docker-ce was installed by this run
 DAEMON_CHANGED=false    # daemon.json was written by this run
+
+# Boot network check: result, repeated in the summary
+NETCHECK_ROOT=""        # prefix for the config files (tests point it at fixtures)
+NETCHECK_STATE="not run"
+NETCHECK_WARN=()        # warnings
+NETCHECK_INFO=()        # info lines
+NETCHECK_FIX=()         # manual fix: "h:<text>" heading, "c:<command>" command
 
 # =============================================================================
 # Helpers
@@ -332,6 +351,245 @@ ensure_python3() {
 }
 
 # =============================================================================
+# Step 0b — Boot Network Check (check only, never changes the network)
+# =============================================================================
+
+# Print what ifupdown configures for <iface>, reading
+# <root>/etc/network/interfaces and every file it sources. One record a line:
+#   iface <method> <file>   "iface <iface> inet <method>" (inet6 is ignored)
+#   auto <file>             "auto" or "allow-auto" lists <iface>
+#   hotplug <file>          "allow-hotplug" lists <iface>
+# <file> is the path on the host, without <root>.
+ifupdown_scan() {
+    local root="$1" iface="$2"
+    local -A scan_seen=()
+    ifupdown_scan_file "$root" "$iface" /etc/network/interfaces
+}
+
+# One file of ifupdown_scan; its scan_seen stops source loops. "source" takes
+# a path or glob, "source-directory" a directory whose file names match
+# ^[a-zA-Z0-9_-]+$ (as run-parts). Relative paths start at the directory of
+# the file that sources them.
+ifupdown_scan_file() {
+    local root="$1" iface="$2" file="$3"
+    [[ -z "${scan_seen[$file]:-}" ]] || return 0
+    scan_seen[$file]=1
+    [[ -f "${root}${file}" && -r "${root}${file}" ]] || return 0
+
+    local raw line="" kw target f
+    local -a w matches
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+        # A trailing backslash continues the line
+        if [[ "$raw" == *\\ ]]; then line+="${raw%\\} "; continue; fi
+        line+="$raw"
+        read -r -a w <<< "$line"
+        line=""
+        [[ ${#w[@]} -gt 0 && "${w[0]}" != \#* ]] || continue
+        kw="${w[0]}"
+        case "$kw" in
+            auto|allow-auto|allow-hotplug)
+                for f in "${w[@]:1}"; do
+                    [[ "$f" == "$iface" ]] || continue
+                    if [[ "$kw" == allow-hotplug ]]; then echo "hotplug ${file}"; else echo "auto ${file}"; fi
+                done
+                ;;
+            iface)
+                if [[ "${w[1]:-}" == "$iface" && "${w[2]:-}" == inet ]]; then
+                    echo "iface ${w[3]:-unknown} ${file}"
+                fi
+                ;;
+            source|source-directory)
+                target="${w[1]:-}"
+                [[ -n "$target" ]] || continue
+                [[ "$target" == /* ]] || target="$(dirname "$file")/${target}"
+                if [[ "$kw" == source ]]; then
+                    # Expand the glob below <root>: $target unquoted on purpose
+                    shopt -s nullglob
+                    # shellcheck disable=SC2206
+                    matches=( "${root}"${target} )
+                    shopt -u nullglob
+                    for f in "${matches[@]}"; do
+                        [[ -f "$f" ]] || continue
+                        ifupdown_scan_file "$root" "$iface" "${f#"$root"}"
+                    done
+                else
+                    for f in "${root}${target}"/*; do
+                        [[ -f "$f" && "$(basename "$f")" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
+                        ifupdown_scan_file "$root" "$iface" "${f#"$root"}"
+                    done
+                fi
+                ;;
+        esac
+    done < "${root}${file}"
+    return 0
+}
+
+# Findings are shown at once and repeated in the summary
+netcheck_warn() { NETCHECK_WARN+=("$1"); warn "$1"; }
+netcheck_info() { NETCHECK_INFO+=("$1"); info "$1"; }
+netcheck_fix()  { NETCHECK_FIX+=("$1"); }
+
+netcheck_print_fix() {
+    [[ ${#NETCHECK_FIX[@]} -gt 0 ]] || return 0
+    local l
+    echo ""
+    echo -e "  ${YELLOW}${BOLD}Manual fix — run it from a console (Proxmox/VM console), not over SSH alone:${NC}"
+    echo -e "  ${YELLOW}a mistake in the network config cuts the SSH connection.${NC}"
+    for l in "${NETCHECK_FIX[@]}"; do
+        case "$l" in
+            h:*) echo -e "  ${l#h:}" ;;
+            c:*) cmd "${l#c:}" ;;
+        esac
+    done
+    echo ""
+}
+
+step_check_boot_network() {
+    print_section "Boot Network Check (DNS at boot)"
+    NETCHECK_STATE="skipped"
+
+    local route iface gw addr
+    route=$(ip -4 route show default 2>/dev/null | head -1) || route=""
+    iface=$(awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}' <<< "$route")
+    gw=$(awk '{for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit }}' <<< "$route")
+    if [[ -z "$iface" ]]; then
+        netcheck_info "No IPv4 default route — boot network check skipped"
+        return 0
+    fi
+    addr=$(ip -4 -o addr show dev "$iface" scope global 2>/dev/null | awk '{print $4; exit}') || addr=""
+    ok "Primary interface: ${BOLD}${iface}${NC} (${addr:-no IPv4 address}, gateway ${gw:-none})"
+
+    # --- ifupdown config of the primary interface
+    local ifupdown=false method="" def_file="" hp_file="" has_auto=false has_hotplug=false
+    if [[ -f "${NETCHECK_ROOT}/etc/network/interfaces" ]]; then
+        local scan rec a b
+        scan=$(ifupdown_scan "$NETCHECK_ROOT" "$iface")
+        while read -r rec a b; do
+            case "$rec" in
+                # Several stanzas: DHCP in any of them is what counts
+                iface)   if [[ -z "$method" || "$a" == dhcp ]]; then method="$a"; def_file="$b"; fi ;;
+                auto)    has_auto=true ;;
+                hotplug) has_hotplug=true; hp_file="$a" ;;
+            esac
+        done <<< "$scan"
+        if [[ -n "$method" ]] || $has_auto || $has_hotplug; then
+            ifupdown=true
+        else
+            netcheck_info "${iface} is not configured in /etc/network/interfaces (or the files it sources) — ifupdown check skipped"
+        fi
+    else
+        local found=()
+        compgen -G "${NETCHECK_ROOT}/etc/netplan/*.yaml" >/dev/null && found+=(netplan)
+        systemctl is-active --quiet NetworkManager 2>/dev/null && found+=(NetworkManager)
+        systemctl is-active --quiet systemd-networkd 2>/dev/null && found+=(systemd-networkd)
+        local found_s=""
+        [[ ${#found[@]} -eq 0 ]] || found_s=", found: $(printf '%s, ' "${found[@]}")"
+        netcheck_info "No ifupdown (/etc/network/interfaces missing)${found_s%, } — ifupdown check skipped"
+    fi
+
+    local need_static=false need_auto=false need_resolv=false need_purge=false
+    local resolv="${NETCHECK_ROOT}/etc/resolv.conf"
+    if $ifupdown; then
+        NETCHECK_STATE="ok"
+        if [[ "$method" == dhcp ]]; then
+            netcheck_warn "${iface} uses DHCP (iface ${iface} inet dhcp in ${def_file}) — after a reboot Docker can start its containers before the lease is written to /etc/resolv.conf"
+            need_static=true
+            need_resolv=true
+            pkg_installed dhcpcd-base && need_purge=true
+        fi
+        if $has_hotplug && ! $has_auto; then
+            netcheck_warn "${iface} is allow-hotplug without auto (${hp_file}) — network-online.target does not wait for it, so Docker can start before the network is up"
+            need_auto=true
+        fi
+        if ! $need_static && ! $need_auto; then
+            if $has_auto && [[ -n "$method" ]]; then
+                ok "${iface}: inet ${method}, auto — up before Docker starts"
+            else
+                netcheck_info "${iface}: $([[ -n "$method" ]] && echo "inet ${method}" || echo "no iface stanza")$($has_auto || echo ', no auto line') — not checked further"
+            fi
+        fi
+        # Static config, but resolv.conf still carries the dhcpcd header
+        if [[ "$method" != dhcp ]] && [[ "$(head -n1 "$resolv" 2>/dev/null)" == "# Generated by dhcpcd"* ]] \
+            && ! pgrep -x dhcpcd >/dev/null 2>&1; then
+            netcheck_info "/etc/resolv.conf is a leftover of dhcpcd (\"# Generated by dhcpcd\"), but ${iface} is static and dhcpcd is not running — nothing rewrites it, no action needed"
+        fi
+    fi
+
+    # --- resolv.conf: Docker ignores loopback nameservers (except behind
+    # systemd-resolved, where it reads the upstream servers) and falls back
+    # to 127.0.0.1/::1, where nothing listens
+    local -a ns=() ns_usable=() search=()
+    local n resolved=false
+    if [[ -r "$resolv" ]]; then
+        mapfile -t ns < <(awk '$1 == "nameserver" && NF > 1 {print $2}' "$resolv")
+        mapfile -t search < <(awk '$1 == "search" || $1 == "domain"' "$resolv")
+    fi
+    for n in "${ns[@]}"; do
+        [[ "$n" == 127.* || "$n" == ::1 ]] || ns_usable+=("$n")
+    done
+    if systemctl is-active --quiet systemd-resolved 2>/dev/null; then resolved=true; fi
+
+    if [[ ${#ns[@]} -eq 0 ]]; then
+        netcheck_warn "/etc/resolv.conf is missing or has no nameserver — Docker falls back to 127.0.0.1/::1 and DNS fails in every container"
+        need_resolv=true
+    elif [[ ${#ns_usable[@]} -eq 0 ]] && ! $resolved; then
+        netcheck_warn "/etc/resolv.conf has only loopback nameservers (${ns[*]}) and systemd-resolved is not running — DNS fails in every container"
+        need_resolv=true
+    elif [[ ${#ns_usable[@]} -eq 0 ]]; then
+        ok "/etc/resolv.conf: systemd-resolved (${ns[*]}) — Docker uses its upstream servers"
+    else
+        ok "/etc/resolv.conf nameservers: ${ns_usable[*]}"
+    fi
+
+    [[ ${#NETCHECK_WARN[@]} -eq 0 ]] || NETCHECK_STATE="warnings"
+
+    # --- Manual fix, in the order that keeps dhcpcd from stripping the
+    # hand-written resolv.conf again (it does so when it stops)
+    if ! $ifupdown; then
+        if $need_resolv; then
+            netcheck_info "Set the DNS servers in the tool that manages ${iface}; it generates /etc/resolv.conf"
+        fi
+        return 0
+    fi
+    local s=0 nl='\\n' line lines=""
+    if $need_static; then
+        netcheck_fix "h:$(( ++s )). In ${def_file}, replace the stanza of ${iface} with:"
+        netcheck_fix "c:auto ${iface}"
+        netcheck_fix "c:iface ${iface} inet static"
+        netcheck_fix "c:    address ${addr:-<address>/<prefix>}"
+        netcheck_fix "c:    gateway ${gw:-<gateway>}"
+        if $has_hotplug; then
+            netcheck_fix "h:   and delete the line \"allow-hotplug ${iface}\" in ${hp_file}."
+        fi
+    elif $need_auto; then
+        netcheck_fix "h:$(( ++s )). In ${hp_file}, replace \"allow-hotplug ${iface}\" with:"
+        netcheck_fix "c:auto ${iface}"
+    fi
+    if $need_purge; then
+        netcheck_fix "h:$(( ++s )). Remove the DHCP client, nothing needs it with a static config:"
+        netcheck_fix "c:apt-get purge dhcpcd-base"
+    fi
+    if $need_static; then
+        netcheck_fix "h:$(( ++s )). Reboot, so ${iface} comes up static$($need_purge && echo ' without dhcpcd'):"
+        netcheck_fix "c:reboot"
+    fi
+    if $need_resolv; then
+        for line in "${search[@]}"; do lines+=" '${line}'"; done
+        if [[ ${#ns_usable[@]} -gt 0 ]]; then
+            for n in "${ns_usable[@]}"; do lines+=" 'nameserver ${n}'"; done
+        else
+            lines+=" 'nameserver <dns-server>'"
+        fi
+        netcheck_fix "h:$(( ++s )). Write /etc/resolv.conf by hand:"
+        netcheck_fix "c:printf '%s${nl}'${lines} > /etc/resolv.conf"
+        netcheck_fix "h:$(( ++s )). Restart Docker, so the containers get the nameservers (restarts every container):"
+        netcheck_fix "c:systemctl restart docker"
+    fi
+    netcheck_print_fix
+    return 0
+}
+
+# =============================================================================
 # Step 1 — Prerequisites
 # =============================================================================
 
@@ -558,6 +816,13 @@ step_verify() {
 # Summary
 # =============================================================================
 
+netcheck_summary() {
+    case "$NETCHECK_STATE" in
+        warnings) echo "${#NETCHECK_WARN[@]} warning(s) — fix below" ;;
+        *)        echo "$NETCHECK_STATE" ;;
+    esac
+}
+
 step_summary() {
     print_section "Summary"
     echo ""
@@ -576,7 +841,15 @@ step_summary() {
     printf "  ${BOLD}%-28s${NC} %s\n" "nfs-common:"       "installed (NFS volume support)"
     printf "  ${BOLD}%-28s${NC} %s\n" "docker-compose:"   "/usr/local/bin/docker-compose → plugin"
     printf "  ${BOLD}%-28s${NC} %s\n" "Log:"              "${LOG_FILE}"
+    printf "  ${BOLD}%-28s${NC} %s\n" "Boot network check:" "$(netcheck_summary)"
     echo ""
+
+    # Repeat the boot network findings: the early output scrolled away
+    local l
+    for l in "${NETCHECK_WARN[@]}"; do warn "$l"; done
+    for l in "${NETCHECK_INFO[@]}"; do info "$l"; done
+    netcheck_print_fix
+    [[ ${#NETCHECK_WARN[@]} -eq 0 && ${#NETCHECK_INFO[@]} -eq 0 ]] || echo ""
 
     # Example subnets from this host's own ranges: the last network of the
     # IPv4 pool (Docker skips subnets already in use when it allocates) and
@@ -625,6 +898,9 @@ main() {
     print_header "dataCore — Docker CE Installation"
     detect_os
     step_detect_network
+    # Check only: whatever happens in it, the installation goes on
+    step_check_boot_network \
+        || { NETCHECK_STATE="failed"; warn "Boot network check failed — skipped"; }
     step_install_prerequisites
     step_add_docker_repo
     step_install_docker
@@ -634,4 +910,5 @@ main() {
     step_summary
 }
 
-main "$@"
+# Not run when sourced (tests load the functions)
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@"
