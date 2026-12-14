@@ -99,9 +99,7 @@ TARGET_DIR="${BACKUP_DIR%/}/${HOST}"
 RC=0
 
 WORKDIR="$(mktemp -d /tmp/backup-hostconfig.XXXXXX)"
-# shellcheck disable=SC2317  # called by the EXIT trap
-cleanup() { rm -rf "$WORKDIR"; rm -f "${TARGET_DIR}/.${NAME}.part"; }
-trap cleanup EXIT
+trap 'rm -rf "$WORKDIR"; rm -f "${TARGET_DIR}/.${NAME}.part"' EXIT
 
 echo "=== backup-hostconfig on ${HOST} — $(date '+%Y-%m-%d %H:%M:%S') ==="
 
