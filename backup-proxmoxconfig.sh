@@ -235,7 +235,7 @@ if [ -n "$COPY_TO" ]; then
     remote_host="${COPY_TO%%:/*}"
     remote_dir="/${COPY_TO#*:/}"
     remote_dir="${remote_dir%/}/${HOST}"
-    ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15)
+    ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15 -o LogLevel=ERROR)  # ERROR: no pre-auth banner in the log
     # The remote shell gets only validated values (host name, digits, a path
     # without spaces or quotes), see the checks above; expanding them here,
     # on the client side, is intended.
