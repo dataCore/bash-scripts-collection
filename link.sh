@@ -5,7 +5,7 @@ folder="/usr/bin/datacore/bash"
 scripts=(
     "backup-docker.sh:backup-docker"
     "backup-docker-all.sh:backup-docker-all"
-    "backup-hostconfig.sh:backup-hostconfig"
+    "backup-proxmoxconfig.sh:backup-proxmoxconfig"
     "backup-remoteserver.sh:backup-remoteserver"
     "check-cve.sh:check-cve"
     "fix-apt-sources.sh:fix-apt-sources"

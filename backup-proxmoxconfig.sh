@@ -1,6 +1,6 @@
 #!/bin/bash
 # =======================================================================
-# BACKUP HOST CONFIGURATION SCRIPT
+# BACKUP PROXMOX HOST CONFIGURATION SCRIPT (works on any Debian host)
 # by dataCore
 #
 # Writes one tar.gz of the host configuration: /etc (on a Proxmox VE node
@@ -14,18 +14,21 @@
 # The archive holds secrets (/etc/shadow, SSH host keys, /etc/pve/priv,
 # corosync authkey): it is written with umask 077, and nothing of its content
 # is printed (a log shipper may read the cron log).
+# On a CIFS share umask 077 has no effect: owner and modes come from the
+# mount options (uid=, file_mode=) and access from the share's ACL. Restrict
+# the target folder on the file server to the backup account.
 #
 # HISTORY
 # 2026-12-14 Initial Version
 #
-# Usage:   backup-hostconfig [--dir <BACKUPDIR>] [--days <N>] [--copy-to <[user@]host:/dir>]
-# Example: backup-hostconfig --dir /mnt/backup --days 30 > /var/log/dataCoreBackupHostconfig.log 2>&1
+# Usage:   backup-proxmoxconfig [--dir <BACKUPDIR>] [--days <N>] [--copy-to <[user@]host:/dir>]
+# Example: backup-proxmoxconfig --dir /mnt/backup --days 30 > /var/log/dataCoreBackupProxmoxconfig.log 2>&1
 #
-# Defaults come from /etc/backup-hostconfig.conf (optional, root-owned),
+# Defaults come from /etc/backup-proxmoxconfig.conf (optional, root-owned),
 # options on the command line win:
 #   BACKUP_DIR="/mnt/backup"          # archive goes to BACKUP_DIR/<hostname>/
 #   BACKUP_DAYS=30                    # delete older archives, the newest stays
-#   COPY_TO="root@peer:/var/backups/hostconfig"   # empty = no copy
+#   COPY_TO="root@peer:/var/backups/proxmoxconfig"   # empty = no copy
 #   EXTRA_PATHS="/opt/app/config"     # more absolute paths, space separated
 #   EXCLUDE_PATHS="/etc/big-dir"      # absolute paths to leave out
 #
@@ -45,8 +48,8 @@ fi
 set -euo pipefail
 umask 077
 
-CONFIG_FILE="/etc/backup-hostconfig.conf"
-LOCKFILE="/run/lock/backup-hostconfig.lock"
+CONFIG_FILE="/etc/backup-proxmoxconfig.conf"
+LOCKFILE="/run/lock/backup-proxmoxconfig.lock"
 
 BACKUP_DIR="/mnt/backup"
 BACKUP_DAYS=30
@@ -88,20 +91,20 @@ fi
 
 exec 9>"$LOCKFILE"
 if ! flock -n 9; then
-    echo "❌  Another backup-hostconfig is running ($LOCKFILE)"
+    echo "❌  Another backup-proxmoxconfig is running ($LOCKFILE)"
     exit 1
 fi
 
 HOST="$(hostname -s)"
 STAMP="$(date '+%Y%m%d-%H%M%S')"
-NAME="${HOST}-hostconfig-${STAMP}.tar.gz"
+NAME="${HOST}-proxmoxconfig-${STAMP}.tar.gz"
 TARGET_DIR="${BACKUP_DIR%/}/${HOST}"
 RC=0
 
-WORKDIR="$(mktemp -d /tmp/backup-hostconfig.XXXXXX)"
+WORKDIR="$(mktemp -d /tmp/backup-proxmoxconfig.XXXXXX)"
 trap 'rm -rf "$WORKDIR"; rm -f "${TARGET_DIR}/.${NAME}.part"' EXIT
 
-echo "=== backup-hostconfig on ${HOST} — $(date '+%Y-%m-%d %H:%M:%S') ==="
+echo "=== backup-proxmoxconfig on ${HOST} — $(date '+%Y-%m-%d %H:%M:%S') ==="
 
 # --- TARGET ---
 mkdir -p "$TARGET_DIR"
@@ -217,14 +220,14 @@ mv "$part" "${TARGET_DIR}/${NAME}"
 echo "✅  ${TARGET_DIR}/${NAME} ($(du -h "${TARGET_DIR}/${NAME}" | cut -f1))"
 
 # --- CLEANUP: older than BACKUP_DAYS, the newest archive always stays ---
-newest="$(find "$TARGET_DIR" -maxdepth 1 -type f -name "${HOST}-hostconfig-*.tar.gz" -printf '%T@ %p\n' \
+newest="$(find "$TARGET_DIR" -maxdepth 1 -type f -name "${HOST}-proxmoxconfig-*.tar.gz" -printf '%T@ %p\n' \
     | sort -n | tail -n 1 | cut -d' ' -f2-)"
 deleted=0
 while IFS= read -r -d '' f; do
     [ "$f" = "$newest" ] && continue
     rm -f "$f"
     deleted=$((deleted + 1))
-done < <(find "$TARGET_DIR" -maxdepth 1 -type f -name "${HOST}-hostconfig-*.tar.gz" -mtime +"$BACKUP_DAYS" -print0)
+done < <(find "$TARGET_DIR" -maxdepth 1 -type f -name "${HOST}-proxmoxconfig-*.tar.gz" -mtime +"$BACKUP_DAYS" -print0)
 echo "🧹  Removed ${deleted} archive(s) older than ${BACKUP_DAYS} days"
 
 # --- COPY TO A SECOND HOST ---
@@ -241,7 +244,7 @@ if [ -n "$COPY_TO" ]; then
         && scp -q "${ssh_opts[@]}" -p "${TARGET_DIR}/${NAME}" "${remote_host}:${remote_dir}/.${NAME}.part" \
         && ssh "${ssh_opts[@]}" "$remote_host" \
             "mv '${remote_dir}/.${NAME}.part' '${remote_dir}/${NAME}' && cd '${remote_dir}' && \
-             find . -maxdepth 1 -type f -name '${HOST}-hostconfig-*.tar.gz' -mtime +${BACKUP_DAYS} ! -name '${NAME}' -delete"; then
+             find . -maxdepth 1 -type f -name '${HOST}-proxmoxconfig-*.tar.gz' -mtime +${BACKUP_DAYS} ! -name '${NAME}' -delete"; then
         echo "✅  Copied to ${remote_host}:${remote_dir}/${NAME}"
     else
         echo "❌  Copy to ${COPY_TO} failed"
