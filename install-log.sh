@@ -4,6 +4,7 @@
 # install-log.sh — dataCore Fluent Bit Log Agent Installation
 # =============================================================================
 # Usage: install-log.sh --host <openobserve-host> [options]
+#        install-log.sh --update [options]
 #
 # What this script does:
 # 1. Detect host IP and VLAN
@@ -41,6 +42,14 @@
 #                     on Host(log.geek.ch) — so the internal name datacorelog
 #                     does not work (no route, no matching TLS cert).
 #
+# Update an existing install:
+#   --update          Re-deploy with the values of the current install: host,
+#                     org and VLAN from datacore.conf, the source flags from its
+#                     @INCLUDE lines, user and password from datacore.env (kept
+#                     without a prompt). Options given as well override them or
+#                     add a source, e.g. --update --unifi. Use it after
+#                     update-scripts to roll out changed logconfs.
+#
 # Optional source flags:
 #   --docker          Include Docker log collection (requires Docker)
 #   --proxmox         Include Proxmox task log collection
@@ -66,6 +75,7 @@
 #   install-log.sh --host log.geek.ch --docker
 #   install-log.sh --host log.it-processing.ch --docker --proxmox
 #   install-log.sh --host log.geek.ch --unifi --user o2-agent@geek.ch
+#   install-log.sh --update
 #
 # Repository: https://github.com/dataCore/bash-scripts-collection
 # =============================================================================
@@ -107,11 +117,12 @@ OPT_PROXMOX=false
 OPT_UNIFI=false
 OPT_BMC=false
 OPT_TRUENAS=false
+OPT_UPDATE=false
 
 O2_HOST=""
 O2_USER=""
 O2_PASSWD=""
-O2_ORG="default"
+O2_ORG=""              # empty: from datacore.conf with --update, else "default"
 VLAN_OVERRIDE=""
 
 # Filled in by the detection steps
@@ -163,6 +174,7 @@ parse_args() {
             --unifi)     OPT_UNIFI=true; shift ;;
             --bmc)       OPT_BMC=true; shift ;;
             --truenas)   OPT_TRUENAS=true; shift ;;
+            --update)    OPT_UPDATE=true; shift ;;
             -h|--help)   usage 0 ;;
             *) die "Unknown argument: $1 (use --help)" ;;
         esac
@@ -172,7 +184,53 @@ parse_args() {
     # "https://log.geek.ch/" would otherwise become "https://https://log.geek.ch/".
     O2_HOST="${O2_HOST#*://}"
     O2_HOST="${O2_HOST%/}"
-    [[ -n "$O2_HOST" ]] || die "Missing required --host <fqdn>. Use --help for usage."
+    # With --update the host may come from datacore.conf (read after the
+    # root check, see load_existing_install)
+    $OPT_UPDATE || [[ -n "$O2_HOST" ]] || die "Missing required --host <fqdn>. Use --help for usage."
+}
+
+# A value set with "@SET <name>=..." in datacore.conf
+conf_value() {
+    sed -n "s/^@SET $1=//p" "$DC_CONF" | head -1
+}
+
+# --update: take every value not given on the command line from the current
+# install. Source flags are only ever added: a source given on the command
+# line is enabled, one included today stays enabled.
+load_existing_install() {
+    $OPT_UPDATE || return 0
+    print_section "Existing Install"
+
+    [[ -r "$DC_CONF" ]] || die "--update needs an existing ${DC_CONF}. Run with --host <fqdn> [options] instead."
+
+    [[ -n "$O2_HOST" ]] || O2_HOST=$(conf_value o2_host)
+    [[ -n "$O2_HOST" ]] || die "No o2_host in ${DC_CONF}. Run with --host <fqdn> [options] instead."
+    [[ -n "$O2_ORG" ]] || O2_ORG=$(conf_value o2_org)
+    # The stored VLAN keeps a manual --vlan of the first run
+    [[ -n "$VLAN_OVERRIDE" ]] || VLAN_OVERRIDE=$(conf_value vlan)
+
+    local src
+    for src in docker proxmox unifi bmc truenas; do
+        grep -q "^@INCLUDE .*/${src}\.conf\s*$" "$DC_CONF" || continue
+        case "$src" in
+            docker)  OPT_DOCKER=true ;;
+            proxmox) OPT_PROXMOX=true ;;
+            unifi)   OPT_UNIFI=true ;;
+            bmc)     OPT_BMC=true ;;
+            truenas) OPT_TRUENAS=true ;;
+        esac
+    done
+
+    [[ -n "$O2_USER" ]] || O2_USER=$(env_value o2_user)
+
+    local flags=""
+    $OPT_DOCKER  && flags+=" --docker"
+    $OPT_PROXMOX && flags+=" --proxmox"
+    $OPT_UNIFI   && flags+=" --unifi"
+    $OPT_BMC     && flags+=" --bmc"
+    $OPT_TRUENAS && flags+=" --truenas"
+    ok "Values from ${DC_CONF}: --host ${O2_HOST} --org ${O2_ORG:-default} --vlan ${VLAN_OVERRIDE:-auto}${flags}"
+    [[ -z "$O2_USER" ]] || ok "User from ${DC_ENV}: ${O2_USER}"
 }
 
 # =============================================================================
@@ -234,7 +292,7 @@ step_get_credentials() {
     elif [[ -n "${O2_PASSWORD:-}" ]]; then
         O2_PASSWD="$O2_PASSWORD"
         ok "Password: (from \$O2_PASSWORD)"
-    elif [[ -n "$stored" && ! -t 0 ]]; then
+    elif [[ -n "$stored" ]] && { $OPT_UPDATE || [[ ! -t 0 ]]; }; then
         O2_PASSWD="$stored"
         ok "Password: stored for ${O2_USER} kept"
     elif [[ -t 0 ]]; then
@@ -802,6 +860,8 @@ main() {
     log_init
 
     print_header "dataCore — Fluent Bit Log Agent Installation"
+    load_existing_install
+    O2_ORG="${O2_ORG:-default}"
     step_detect_network
     step_get_credentials
     step_install_fluent_bit
