@@ -12,7 +12,7 @@
 # What this script does:
 #   1. Set timezone to Europe/Zurich
 #   2. Install openssh-server, fail2ban, figlet + base tools
-#      (sudo net-tools vim htop git wget curl gpg) — only what is missing
+#      (sudo net-tools vim htop git wget curl gpg jq) — only what is missing
 #   3. Create group 'ssh-users' and add <username>
 #   4. Grant <username> passwordless sudo via /etc/sudoers.d/
 #   5. Set git credential.helper=store for <username>
@@ -46,7 +46,7 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
 REQUIRED_PACKAGES=(
     openssh-server fail2ban figlet          # needed by this script
     python3-systemd                         # fail2ban journal backend
-    sudo net-tools vim htop git wget curl gpg
+    sudo net-tools vim htop git wget curl gpg jq
 )
 
 SSH_GROUP="ssh-users"

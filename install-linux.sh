@@ -10,7 +10,7 @@
 # Asks everything first (site, FQDN, role, hosts, passwords), shows the plan
 # and runs it after one confirmation — no further questions, except the one
 # of install-ssh before it hardens sshd:
-#    1. install-ssh            SSH hardening, admin user, sudo, base tools
+#    1. install-ssh            SSH hardening, admin user, sudo, base tools (incl. jq)
 #    2. Base                   hostname + /etc/hosts, guest agent (QEMU/Hyper-V),
 #                              vim defaults (/etc/vim/vimrc.local), Swiss
 #                              German console keyboard
