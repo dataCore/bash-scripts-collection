@@ -17,10 +17,19 @@
 # 2026-10-30 Warn when no *-security repository is configured
 # 2026-11-11 Derive the /boot space requirement from the installed kernels
 # 2026-12-05 Restart Docker when the upgrade wiped its firewall rules
+# 2026-12-17 Errors also to stderr, so cron mails the reason of a failed run
 #
 # =======================================================================
 # START script
 # =======================================================================
+
+# Errors go to stdout (the log) and to stderr: from cron, stdout is
+# redirected to the log and stderr is what cron mails, so a failed run sends
+# its reason. On a terminal, print once.
+error() {
+    printf '%s\n' "$@"
+    [ -t 1 ] || printf '%s\n' "$@" >&2
+}
 
 # Check if the script is run as root
 if [ "$EUID" -ne 0 ]; then
@@ -51,7 +60,7 @@ do_reboot() {
     elif command -v reboot >/dev/null 2>&1; then
         reboot
     else
-        echo "Error: no reboot command found. Please reboot manually."
+        error "Error: no reboot command found. Please reboot manually."
         exit 1
     fi
 }
@@ -148,7 +157,7 @@ rc=$?
 if [ "$rc" -eq 0 ]; then
     echo "[✓] update-scripts finished (exit 0)."
 else
-    echo "[!] Warning: update-scripts failed (exit $rc), continuing with the current scripts."
+    error "[!] Warning: update-scripts failed (exit $rc), continuing with the current scripts."
 fi
 
 # A full /boot breaks the initramfs of a new kernel halfway ("No space left
@@ -179,9 +188,9 @@ if [ "$(boot_free_mb)" -lt "$BOOT_MIN_FREE_MB" ]; then
     echo "Only $(boot_free_mb) MB free on /boot, removing old kernels..."
     apt-get -o DPkg::Lock::Timeout=600 autoremove --purge -y
     if [ "$(boot_free_mb)" -lt "$BOOT_MIN_FREE_MB" ]; then
-        echo "Error: only $(boot_free_mb) MB free on /boot (need $BOOT_MIN_FREE_MB MB)."
-        echo "       Remove old kernels by hand (proxmox-boot-tool kernel list, dpkg -l '*kernel*')."
-        echo "       No upgrade, no reboot."
+        error "Error: only $(boot_free_mb) MB free on /boot (need $BOOT_MIN_FREE_MB MB)." \
+            "       Remove old kernels by hand (proxmox-boot-tool kernel list, dpkg -l '*kernel*')." \
+            "       No upgrade, no reboot."
         exit 1
     fi
 fi
@@ -198,7 +207,7 @@ if [ -n "$(dpkg --audit)" ]; then
             break
         fi
         if [ "$attempt" -eq 60 ]; then
-            echo "Error: dpkg --configure -a failed for 10 minutes."
+            error "Error: dpkg --configure -a failed for 10 minutes."
             exit 1
         fi
         sleep 10
@@ -212,14 +221,14 @@ fi
 if command -v docker >/dev/null 2>&1; then
     exec 9>/run/lock/datacore-docker.lock
     if ! flock -w 3600 9; then
-        echo "Error: /run/lock/datacore-docker.lock still held by a backup/update run after 1 h. No upgrade, no reboot."
+        error "Error: /run/lock/datacore-docker.lock still held by a backup/update run after 1 h. No upgrade, no reboot."
         exit 1
     fi
 fi
 
 # Start update
 if ! apt-get -o DPkg::Lock::Timeout=600 update; then
-    echo "Error: apt-get update failed."
+    error "Error: apt-get update failed."
     exit 1
 fi
 
@@ -256,7 +265,7 @@ apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
     -o DPkg::Lock::Timeout=600 dist-upgrade -y
 rc=$?
 if [ "$rc" -ne 0 ]; then
-    echo "Error: apt-get dist-upgrade failed (exit $rc). No cleanup, no reboot."
+    error "Error: apt-get dist-upgrade failed (exit $rc). No cleanup, no reboot."
     exit 1
 fi
 

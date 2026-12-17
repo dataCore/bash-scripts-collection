@@ -2,8 +2,10 @@
 REPO="/usr/bin/datacore/bash"
 BRANCH="main"
 
-# Fetch only; no pull, so a diverged local branch never ends in a merge
-if ! timeout 120 git -C "$REPO" fetch origin "$BRANCH"; then
+# Fetch only; no pull, so a diverged local branch never ends in a merge.
+# --quiet: git reports "From <url> / * branch main -> FETCH_HEAD" on stderr
+# on every run, which cron mails daily; errors are still printed.
+if ! timeout 120 git -C "$REPO" fetch --quiet origin "$BRANCH"; then
     echo "ERROR: git fetch origin $BRANCH failed or timed out. Repository left unchanged."
     exit 1
 fi
@@ -17,10 +19,14 @@ REV=$(git -C "$REPO" rev-parse "origin/$BRANCH") || exit 1
 # (repository or system git config), only a signed commit from a listed key
 # is accepted.
 if [ -n "$(git -C "$REPO" config --get gpg.ssh.allowedSignersFile)" ]; then
-    if git -C "$REPO" verify-commit "$REV"; then
+    # verify-commit reports on stderr even when the signature is good: keep
+    # it in stdout (the log) and send it to stderr only when the check fails
+    if VERIFY=$(git -C "$REPO" verify-commit "$REV" 2>&1); then
+        [ -z "$VERIFY" ] || echo "$VERIFY"
         echo "Signature of origin/$BRANCH verified."
     else
-        echo "ERROR: signature of origin/$BRANCH could not be verified. Repository left unchanged."
+        [ -z "$VERIFY" ] || echo "$VERIFY" >&2
+        echo "ERROR: signature of origin/$BRANCH could not be verified. Repository left unchanged." >&2
         exit 1
     fi
 fi
