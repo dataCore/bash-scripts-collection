@@ -15,7 +15,9 @@
 #                              vim defaults (/etc/vim/vimrc.local), Swiss
 #                              German console keyboard
 #    3. install-swap           swap file sized from RAM
-#    4. install-mail           postfix satellite + test mail to root-to
+#    4. install-mail           postfix satellite + test mail to root-to;
+#                              skipped when the relay is answered with "-"
+#                              (host without access to it, e.g. VLAN 40)
 #    5. install-mon            Zabbix agent 2 (PSK repeated in the summary)
 #    6. install-docker         Docker hosts only
 #    7. install-dockeradminagent   Docker hosts with Komodo only
@@ -281,20 +283,31 @@ ask_all() {
 
     print_section "Monitoring, Mail, Logs"
     ask_req S_MONITOR "Zabbix server/proxy" "${S_MONITOR:-$P_MONITOR}"
-    ask_req S_MAIL_RELAY "Mail relay host:port" "${S_MAIL_RELAY:-$P_MAIL_RELAY}"
-    # Empty is a valid answer (relay without login): saved answers win only
-    # when they belong to this profile
-    local login_default="$P_MAIL_USER"
-    [[ -z "$STATE_PROFILE" ]] || login_default="$S_MAIL_USER"
-    ask S_MAIL_USER "Relay login (- = none)" "$login_default"
-    # Sender: <short hostname>@<domain>, unless an earlier run chose another
-    local from_default=""
-    [[ -z "$P_MAIL_DOMAIN" ]] || from_default="${S_FQDN%%.*}@${P_MAIL_DOMAIN}"
-    if [[ -n "$S_MAIL_FROM" && "$S_MAIL_FROM" != "${short}@${P_MAIL_DOMAIN}" ]]; then
-        from_default="$S_MAIL_FROM"
+    # "-" = no mail: for a host that must not reach the relay (VLAN 40).
+    # An earlier run of this profile without relay keeps that as default.
+    local relay_default="${S_MAIL_RELAY:-$P_MAIL_RELAY}"
+    if [[ -n "$STATE_PROFILE" && -z "$S_MAIL_RELAY" ]]; then
+        relay_default="-"
     fi
-    ask_req S_MAIL_FROM "Sender address" "$from_default"
-    ask_req S_MAIL_ROOT_TO "Mail for root to (also gets the test mail)" "${S_MAIL_ROOT_TO:-$P_MAIL_ROOT_TO}"
+    ask S_MAIL_RELAY "Mail relay host:port (- = no mail, install-mail is skipped)" "$relay_default"
+    if [[ -n "$S_MAIL_RELAY" ]]; then
+        # Empty is a valid answer (relay without login): saved answers win
+        # only when they belong to this profile
+        local login_default="$P_MAIL_USER"
+        [[ -z "$STATE_PROFILE" ]] || login_default="$S_MAIL_USER"
+        ask S_MAIL_USER "Relay login (- = none)" "$login_default"
+        # Sender: <short hostname>@<domain>, unless an earlier run chose another
+        local from_default=""
+        [[ -z "$P_MAIL_DOMAIN" ]] || from_default="${S_FQDN%%.*}@${P_MAIL_DOMAIN}"
+        if [[ -n "$S_MAIL_FROM" && "$S_MAIL_FROM" != "${short}@${P_MAIL_DOMAIN}" ]]; then
+            from_default="$S_MAIL_FROM"
+        fi
+        ask_req S_MAIL_FROM "Sender address" "$from_default"
+        ask_req S_MAIL_ROOT_TO "Mail for root to (also gets the test mail)" "${S_MAIL_ROOT_TO:-$P_MAIL_ROOT_TO}"
+    else
+        S_MAIL_USER="" S_MAIL_FROM="" S_MAIL_ROOT_TO=""
+        info "No mail relay: cron discards the output of its jobs, errors are not mailed"
+    fi
     ask_req S_LOG_HOST "OpenObserve host" "${S_LOG_HOST:-$P_LOG_HOST}"
     ask_req S_LOG_USER "OpenObserve user" "${S_LOG_USER:-$P_LOG_USER}"
     ask_req S_LOG_ORG "OpenObserve organization" "${S_LOG_ORG:-$P_LOG_ORG}"
@@ -311,7 +324,9 @@ ask_all() {
     fi
 
     print_section "Passwords"
-    if [[ -n "$S_MAIL_USER" ]]; then
+    if [[ -z "$S_MAIL_RELAY" ]]; then
+        ok "No mail relay — no SMTP password"
+    elif [[ -n "$S_MAIL_USER" ]]; then
         ask_secret SMTP_PW "SMTP password for ${S_MAIL_USER}" "$(mail_pw_stored && echo true || echo false)"
     else
         ok "Mail relay without login — no SMTP password"
@@ -365,7 +380,9 @@ build_plan() {
     PLAN=("ssh|install-ssh ${S_ADMIN_USER} --bantime ${P_BANTIME}")
     PLAN+=("base|hostname ${S_FQDN}, guest agent, vim, keyboard ch")
     PLAN+=("swap|install-swap")
-    if [[ -n "$S_MAIL_USER" ]]; then
+    if [[ -z "$S_MAIL_RELAY" ]]; then
+        PLAN+=("mail|skipped — no mail relay")
+    elif [[ -n "$S_MAIL_USER" ]]; then
         PLAN+=("mail|install-mail --relay ${S_MAIL_RELAY} --user ${S_MAIL_USER} --from ${S_MAIL_FROM} --root-to ${S_MAIL_ROOT_TO} --test ${S_MAIL_ROOT_TO}")
     else
         PLAN+=("mail|install-mail --relay ${S_MAIL_RELAY} --no-auth --from ${S_MAIL_FROM} --root-to ${S_MAIL_ROOT_TO} --test ${S_MAIL_ROOT_TO}")
@@ -643,7 +660,9 @@ run_all() {
         run swap "${s}/install-swap.sh"
     fi
 
-    if [[ -n "$S_MAIL_USER" ]]; then
+    if [[ -z "$S_MAIL_RELAY" ]]; then
+        skip mail "no mail relay chosen"
+    elif [[ -n "$S_MAIL_USER" ]]; then
         run mail with_env SMTP_PASSWORD "$SMTP_PW" "${s}/install-mail.sh" --relay "$S_MAIL_RELAY" \
             --user "$S_MAIL_USER" --from "$S_MAIL_FROM" --root-to "$S_MAIL_ROOT_TO" --test "$S_MAIL_ROOT_TO"
     else
