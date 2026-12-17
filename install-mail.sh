@@ -24,7 +24,7 @@
 # 7. [--test <rcpt>] Send a test mail and wait until it has left the queue
 #
 # Required:
-#   --relay <host:port>    Submission relay, e.g. mail.geek.ch:587
+#   --relay <host:port>    Submission relay, e.g. mail.geek.ch:465
 #   --from <address>       Sender address for all mail of this host,
 #                          e.g. datacorebackup02@geek.ch
 #   --user <login>         Relay login, e.g. serviceaccount@geek.ch
@@ -53,11 +53,11 @@
 # /etc/postfix/install-mail-backup/<timestamp>/.
 #
 # Examples (geek.ch):
-#   install-mail.sh --relay mail.geek.ch:587 --user serviceaccount@geek.ch \
+#   install-mail.sh --relay mail.geek.ch:465 --user serviceaccount@geek.ch \
 #       --from datacorebackup02@geek.ch --root-to sysadmin@geek.ch \
 #       --test datacore@geek.ch
 #   install-mail.sh --relay mail.geek.ch:465 --user serviceaccount@geek.ch \
-#       --from datacorebackup02@geek.ch            # after the switch to 465
+#       --from datacorebackup02@geek.ch            # move a host from 587 to 465
 #   SMTP_PASSWORD=… install-mail.sh --relay smtp.example.com:587 \
 #       --user alerts@example.com --from pve01@example.com
 #   install-mail.sh --relay smarthost.lan:25 --no-auth --tls encrypt \
@@ -186,7 +186,7 @@ parse_args() {
         esac
     done
 
-    [[ -n "$OPT_RELAY" ]] || die "--relay <host:port> is required, e.g. mail.geek.ch:587 (use --help)"
+    [[ -n "$OPT_RELAY" ]] || die "--relay <host:port> is required, e.g. mail.geek.ch:465 (use --help)"
     [[ -n "$OPT_FROM" ]] || die "--from <address> is required (use --help)"
     if [[ "$OPT_NO_AUTH" == true && -n "$OPT_USER" ]]; then
         die "--user and --no-auth exclude each other"
@@ -202,7 +202,7 @@ parse_args() {
     [[ -z "$OPT_USER" || "$OPT_USER" =~ ^[^[:space:]:]+$ ]] || die "Invalid --user '${OPT_USER}'"
 
     [[ "$OPT_RELAY" =~ ^([A-Za-z0-9.-]+):([0-9]+)$ ]] \
-        || die "Invalid --relay '${OPT_RELAY}' (expected host:port, e.g. mail.geek.ch:587)"
+        || die "Invalid --relay '${OPT_RELAY}' (expected host:port, e.g. mail.geek.ch:465)"
     RELAY_HOST="${BASH_REMATCH[1]}"
     RELAY_PORT="${BASH_REMATCH[2]}"
     # Brackets: use the host as given, no MX lookup — so the TLS check

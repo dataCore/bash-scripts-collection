@@ -114,7 +114,7 @@ install-docker                          # only where containers run
 install-dockeradminagent --core-ip <core-ip> --core-public-key <key>   # Komodo agent, Docker hosts only
 install-mon dataCoreMonitor             # Zabbix agent; itpmonitor for ITP hosts
 install-swap                            # swap file, size derived from RAM
-install-mail --relay mail.geek.ch:587 --user serviceaccount@geek.ch --from <host>@geek.ch --root-to sysadmin@geek.ch --test <you>@geek.ch
+install-mail --relay mail.geek.ch:465 --user serviceaccount@geek.ch --from <host>@geek.ch --root-to sysadmin@geek.ch --test <you>@geek.ch
 install-log --host log.example.ch --docker
 check-cve
 ```
