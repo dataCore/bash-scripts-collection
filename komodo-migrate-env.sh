@@ -55,9 +55,10 @@ import json, re, sys
 env_path, config_path, prefix = sys.argv[1:]
 prefix = re.sub(r"[^A-Z0-9]+", "_", prefix.upper()).strip("_")
 # Anywhere in the name: SECRET_KEY_BASE, DB_PASSWD, API_KEY_FILE, ...
-secret_name = re.compile(r"TOKEN|SECRET|PASSW|PWD|PASS$|_KEY|APIKEY|CREDENTIAL|PRIVATE")
-# A URL with user:password (DATABASE_URL, REDIS_URL, ...) is a secret too
-secret_value = re.compile(r"://[^/]*:[^@]*@")
+secret_name = re.compile(r"TOKEN|SECRET|PASSW|PWD|PASS$|_KEY|APIKEY|CREDENTIAL|PRIVATE", re.I)
+# A URL with user:password (DATABASE_URL, REDIS_URL, ...) is a secret too, as
+# is a connection string (Host=db;Password=...)
+secret_value = re.compile(r"://[^/]*:[^@]*@|\b(password|pwd)\s*=", re.I)
 interpolation = re.compile(r"\$\{[^}]*\}")
 line_re = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 

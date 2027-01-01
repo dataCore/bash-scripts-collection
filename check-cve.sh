@@ -203,7 +203,7 @@ _kernel_changelog_load() {
         fi
     done
     if [[ ! -s "$KCHANGELOG" ]]; then
-        apt-get changelog --no-download-limit "$KPKG_NAME" > "$KCHANGELOG" 2>/dev/null || true
+        timeout 60 apt-get changelog "$KPKG_NAME" > "$KCHANGELOG" 2>/dev/null || true
     fi
     [[ -s "$KCHANGELOG" ]] && KCHANGELOG_STATE="loaded"
     return 0

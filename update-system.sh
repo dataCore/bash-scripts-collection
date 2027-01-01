@@ -61,7 +61,7 @@ do_reboot() {
         reboot
     else
         error "Error: no reboot command found. Please reboot manually."
-        exit 1
+        return 1
     fi
 }
 
@@ -147,7 +147,17 @@ reboot_for_target() {
         mkdir -p "$STATE_DIR"
         echo "$KERNEL_TARGET" >"$REBOOT_STATE"
     fi
-    do_reboot
+    if ! do_reboot; then
+        # Not rebooted: forget the attempt, so the next run tries again
+        rm -f "$REBOOT_STATE"
+        error "Error: the reboot was refused or failed."
+        exit 1
+    fi
+    # "systemctl reboot" returns at once. Stay alive until the shutdown ends
+    # this script, so a waiting backup/update run does not get the lock now.
+    sleep 600
+    error "Error: still running 10 minutes after the reboot command."
+    exit 1
 }
 # --- reboot detection (end) ---
 
@@ -235,9 +245,10 @@ fi
 # Without a <release>-security source a host only gets fixes with point
 # releases, weeks late (zenoWeb01 had none since its install). Warn here
 # and again at the end, so the warning is not lost in the apt output.
-# Debian sid/testing has no security suite.
+# Debian sid/testing has no security suite (Ubuntu also names "sid" in
+# /etc/debian_version, but has one).
 SECURITY_REPO_MISSING=false
-if ! grep -q 'sid' /etc/debian_version 2>/dev/null &&
+if ! { grep -q '^ID=debian$' /etc/os-release && grep -q 'sid' /etc/debian_version; } 2>/dev/null &&
     ! apt-cache policy 2>/dev/null | grep -qE '[[:space:]][a-z]+-security/'; then
     SECURITY_REPO_MISSING=true
     echo "[!] Warning: no *-security repository configured, security updates are missing."
@@ -254,6 +265,7 @@ docker_fw_rules() {
     { nft list ruleset 2>/dev/null || iptables-save 2>/dev/null; } | grep -ci docker
 }
 DOCKER_FW_BEFORE=0
+DOCKER_FW_FAILED=false
 if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker; then
     DOCKER_FW_BEFORE=$(docker_fw_rules)
 fi
@@ -282,7 +294,9 @@ if [ "$DOCKER_FW_BEFORE" -gt 0 ] && [ "$(docker_fw_rules)" -eq 0 ]; then
     if systemctl restart docker && [ "$(docker_fw_rules)" -gt 0 ]; then
         echo "[✓] Docker restarted, firewall rules restored."
     else
-        echo "[!] Warning: Docker firewall rules still missing. Check: systemctl status docker; nft list ruleset"
+        error "Error: Docker firewall rules still missing, containers have no outbound network." \
+            "       Check: systemctl status docker; nft list ruleset"
+        DOCKER_FW_FAILED=true
     fi
 fi
 
@@ -306,5 +320,8 @@ if [ "$SECURITY_REPO_MISSING" = true ]; then
     echo "[!] Warning: no *-security repository configured, security updates are missing."
     echo "    Fix: fix-apt-sources --apply"
 fi
+
+# Not before the reboot above: that one restores the rules as well
+[ "$DOCKER_FW_FAILED" = true ] && exit 1
 
 echo "[✓] All done."

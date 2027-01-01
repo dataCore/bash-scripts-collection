@@ -85,6 +85,16 @@ for f in "${CONFIG_FILES[@]}"; do
     FILE_ARGS+=(-f "$f")
 done
 COMPOSE+=("${FILE_ARGS[@]}")
+# --env-file as well: without it the variables would be blank after the update
+IFS=',' read -r -a ENV_FILES <<< "$(docker inspect \
+    --format '{{ index .Config.Labels "com.docker.compose.project.environment_file" }}' "$FIRST_CONTAINER")"
+for f in "${ENV_FILES[@]}"; do
+    if [ ! -f "$f" ]; then
+        echo "❌ Env file '${f}' from the container labels is missing."
+        exit 1
+    fi
+    COMPOSE+=(--env-file "$f")
+done
 
 # =======================================================================
 # Check the working directory against its Git remote

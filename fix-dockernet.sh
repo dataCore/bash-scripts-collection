@@ -524,6 +524,11 @@ fi
 
 STATE=$(mktemp -d /tmp/fix-dockernet.XXXXXX)
 trap 'rm -rf "$STATE"' EXIT
+if $APPLY; then
+    # Before the snapshot: a backup/update run changes the container list
+    exec 9>"$LOCKFILE"
+    flock -w 3600 9 || die "${LOCKFILE} still held by a backup/update run after 1 h"
+fi
 snapshot "$STATE"
 make_plan "$STATE"
 
@@ -547,8 +552,6 @@ if ! $APPLY; then
 fi
 
 log_init
-exec 9>"$LOCKFILE"
-flock -w 3600 9 || die "${LOCKFILE} still held by a backup/update run after 1 h"
 
 DIR="/var/backups/fix-dockernet-$(date +%Y%m%d-%H%M%S)"
 install -d -m 700 "$DIR"
