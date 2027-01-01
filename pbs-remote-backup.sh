@@ -28,7 +28,7 @@
 # System directories (/, /etc, /root, /boot, /usr, /var/lib, ...) are
 # always refused.
 #
-# Usage:   echo -n "$PBS_PASSWORD" | sudo -n pbs-remote-backup <archive>.pxar <path> <repository> <fingerprint>
+# Usage:   echo -n "$PBS_PASSWORD" | sudo -n pbs-remote-backup <archive>.pxar <path> <repository> <fingerprint> [<backup-id>]
 # Example: ... | sudo -n pbs-remote-backup fileserver-backup.pxar /mnt/data/Backups 'root@pam@localhost:Backup-HDD' 'AA:BB:...'
 # =======================================================================
 
@@ -45,12 +45,13 @@ die() {
 }
 
 [ "$EUID" -eq 0 ] || die "run as root (through sudo)."
-[ "$#" -eq 4 ] || die "usage: pbs-remote-backup <archive>.pxar <path> <repository> <fingerprint>"
+[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || die "usage: pbs-remote-backup <archive>.pxar <path> <repository> <fingerprint> [<backup-id>]"
 
 ARCHIVE="$1"
 SRC_PATH="$2"
 REPOSITORY="$3"
 FINGERPRINT="$4"
+BACKUP_ID="${5:-}"   # empty: the client uses the hostname
 
 # --- VALIDATION (fixed forms only) ---
 # Archive name: letters, digits, '_' and '-', ending in .pxar
@@ -63,6 +64,9 @@ FINGERPRINT="$4"
 
 # Fingerprint: SHA-256, 32 hex pairs separated by ':'
 [[ "$FINGERPRINT" =~ ^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$ ]] || die "invalid fingerprint."
+
+# Backup ID: the characters PBS allows, no leading '-' or '.'
+[[ -z "$BACKUP_ID" || "$BACKUP_ID" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]] || die "invalid backup id: '$BACKUP_ID'"
 
 # Path: absolute, no shell or option characters, an existing directory.
 # Checked again after resolving symlinks.
@@ -115,6 +119,8 @@ fi
 [ -x "$CLIENT" ] || die "$CLIENT not found."
 
 # --- BACKUP ---
+ID_ARGS=()
+[ -z "$BACKUP_ID" ] || ID_ARGS=(--backup-id "$BACKUP_ID")
 # The client reads the password from file descriptor 0 (stdin from ssh).
 PBS_PASSWORD_FD=0 PBS_FINGERPRINT="$FINGERPRINT" \
-    exec "$CLIENT" backup "${ARCHIVE}:${REAL_PATH}" --repository "$REPOSITORY"
+    exec "$CLIENT" backup "${ARCHIVE}:${REAL_PATH}" --repository "$REPOSITORY" "${ID_ARGS[@]}"

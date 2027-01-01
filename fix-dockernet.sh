@@ -121,7 +121,7 @@ def plan(daemon_path, nets_path, ctrs_path, pool, size, all_, routes):
     ctrs = load(ctrs_path, [])
     target = ipaddress.IPv4Network(pool, strict=True)
     p = {"pool": str(target), "size": size, "warnings": [], "skipped": [],
-         "migrate": [], "containers": {}, "daemon_change": False, "old_public": []}
+         "migrate": [], "containers": {}, "keep": [], "daemon_change": False, "old_public": []}
 
     pools = cfg.get("default-address-pools") or []
     v4pools = [x for x in pools if ":" not in x.get("base", "")]
@@ -243,6 +243,13 @@ def plan(daemon_path, nets_path, ctrs_path, pool, size, all_, routes):
         order = 2 if mode.startswith("container:") else (1 if lab.get("com.docker.compose.depends_on") else 0)
         p["containers"][cid] = {"name": c["Name"].lstrip("/"), "running": bool(c["State"].get("Running")),
                                 "order": order}
+    # The dockerd restart stops every container; one with restart "no" stays
+    # down even if none of its networks is migrated. --rm containers are gone.
+    if p["daemon_change"]:
+        keep = [c for c in ctrs if c["State"].get("Running") and c["Id"][:12] not in stopset
+                and not (c.get("HostConfig") or {}).get("AutoRemove")]
+        keep.sort(key=lambda c: ((c.get("HostConfig") or {}).get("NetworkMode") or "").startswith("container:"))
+        p["keep"] = [c["Id"][:12] for c in keep]
     return p
 
 def report(p):
@@ -261,6 +268,8 @@ def report(p):
         out.append("SKIP:         %-40s %-18s %s" % (s["name"], s["subnet"], s["reason"]))
     run = [c["name"] for c in p["containers"].values() if c["running"]]
     out.append("Restart:      %d running container(s)" % len(run))
+    if p.get("keep"):
+        out.append("Also down:    %d other running container(s) during the dockerd restart" % len(p["keep"]))
     print("\n".join(out))
 
 def daemon(path, p):
@@ -320,6 +329,9 @@ try:
         for cid, c in load(a[0])["containers"].items():
             if c["running"]:
                 print(cid)
+    elif cmd == "keep":
+        for cid in load(a[0]).get("keep", []):
+            print(cid)
     elif cmd == "start":
         cs = load(a[0])["containers"]
         for cid, c in sorted(cs.items(), key=lambda kv: kv[1]["order"]):
@@ -481,6 +493,15 @@ apply_plan() {  # apply_plan <dir>
         wait_healthy "${started[@]}"
         ok "Level ${level}: started ${#started[@]} container(s)"
     done
+    # Everything else that ran before and did not come back with dockerd
+    while IFS= read -r id; do
+        [[ "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == false ]] || continue
+        if docker start "$id" >/dev/null; then
+            ok "Started again: $(docker inspect -f '{{.Name}}' "$id")"
+        else
+            err "start failed: $(docker inspect -f '{{.Name}}' "$id" 2>/dev/null || echo "$id")"
+        fi
+    done < <(net_py keep "${dir}/plan.json")
     touch "${dir}/done.all"
 }
 
@@ -496,7 +517,7 @@ verify() {  # verify <dir>
             *" running healthy"|*" running starting"|*" running ") ;;
             *) warn "Not running as before: ${name#/}" ;;
         esac
-    done < <(net_py stop "${dir}/plan.json")
+    done < <(net_py stop "${dir}/plan.json"; net_py keep "${dir}/plan.json")
     show_refs "$dir"
 }
 

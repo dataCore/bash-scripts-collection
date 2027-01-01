@@ -53,7 +53,8 @@ fi
 
 # --- ARGUMENT VALIDATION ---
 if [ "$#" -lt 2 ]; then
-    echo "Usage: $0 <REMOTE_IP> <REMOTE_PATH>"
+    echo "Usage: $0 <REMOTE_IP> <REMOTE_PATH> [<BACKUP_ID>]"
+    echo "BACKUP_ID: own PBS group, needed for a second path of the same host (default: its hostname)"
     echo "Example: $0 10.7.0.13 /mnt/data/Backups"
     exit 1
 fi
@@ -67,6 +68,7 @@ done
 
 REMOTE_IP=$1
 REMOTE_PATH=$2
+BACKUP_ID=${3:-}
 USER=${REMOTE_USER:-"sa_backup"}
 WRAPPER=${REMOTE_WRAPPER:-"/usr/local/sbin/pbs-remote-backup"}
 ARCHIVE="fileserver-backup.pxar"
@@ -78,6 +80,7 @@ echo "Date:   $(date '+%Y-%m-%d %H:%M:%S')"
 echo "Target: $REMOTE_IP"
 echo "Path:   $REMOTE_PATH"
 echo "Store:  $PBS_DATASTORE"
+[ -z "$BACKUP_ID" ] || echo "ID:     $BACKUP_ID"
 echo "-"
 
 # --- REMOTE COMMAND ---
@@ -97,6 +100,7 @@ elif [ "$WRAPPER_RC" -eq 0 ]; then
     # never prompts, so it does not consume stdin.
     REMOTE_CMD="sudo -n $(printf '%q' "$WRAPPER") $(printf '%q' "$ARCHIVE") $(printf '%q' "$REMOTE_PATH")"
     REMOTE_CMD+=" $(printf '%q' "$PBS_REPOSITORY") $(printf '%q' "$PBS_FINGERPRINT")"
+    [ -z "$BACKUP_ID" ] || REMOTE_CMD+=" $(printf '%q' "$BACKUP_ID")"
     STDIN_DATA="$PBS_PASSWORD"
 else
     echo "WARNING: DEPRECATED – $WRAPPER is not installed on $REMOTE_IP."
@@ -107,6 +111,7 @@ else
     REMOTE_CMD="sudo -n /usr/bin/env PBS_PASSWORD=$(printf '%q' "$PBS_PASSWORD") PBS_FINGERPRINT=$(printf '%q' "$PBS_FINGERPRINT")"
     REMOTE_CMD+=" /usr/bin/proxmox-backup-client backup $(printf '%q' "${ARCHIVE}:${REMOTE_PATH}")"
     REMOTE_CMD+=" --repository $(printf '%q' "$PBS_REPOSITORY")"
+    [ -z "$BACKUP_ID" ] || REMOTE_CMD+=" --backup-id $(printf '%q' "$BACKUP_ID")"
     STDIN_DATA=""
 fi
 

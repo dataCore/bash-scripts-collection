@@ -124,6 +124,10 @@ try {
         Write-Info "Installing $short into $TargetDir"
     }
 
+    # Mark the directory as ours before the first copy: if robocopy fails
+    # halfway, the guard above would otherwise refuse the next run
+    if (-not $current) { [IO.File]::WriteAllText($CommitFile, 'incomplete', (New-Object Text.ASCIIEncoding)) }
+
     # /MIR: copy new and changed files, delete what the repository no longer
     # has. .commit is excluded, it is written afterwards. robocopy exit codes
     # below 8 mean success (bit flags for copied/extra/mismatched files).

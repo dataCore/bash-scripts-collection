@@ -62,10 +62,14 @@ secret_value = re.compile(r"://[^/]*:[^@]*@|\b(password|pwd)\s*=", re.I)
 interpolation = re.compile(r"\$\{[^}]*\}")
 line_re = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
-def value_of(raw):
+def value_of(key, raw):
     # Returns (value, literal): literal is True for single-quoted values,
     # in which compose does not interpolate ${...}.
     raw = raw.strip()
+    # Multi-line values (PEM keys) are not supported: the rest would be lost
+    if raw[:1] in ("'", '"') and not re.match(r"""'[^']*'|"(?:[^"\\]|\\.)*\"""", raw):
+        sys.exit(f"error: {key}: quoted value does not end on its line (multi-line?); "
+                 "nothing changed, move it by hand (e.g. into a file)")
     if raw[:1] == "'":
         end = raw.find("'", 1)
         return (raw[1:end] if end > 0 else raw[1:]), True
@@ -112,7 +116,7 @@ with open(env_path) as f:
         if not m:
             continue
         key = m.group(1)
-        value, literal = value_of(m.group(2))
+        value, literal = value_of(key, m.group(2))
         if value and (secret_name.search(key) or secret_value.search(value)):
             name = f"{prefix}_{key}"
             environment.append(f"{key}=" + quoted(key, f"[[{name}]]", value, literal))

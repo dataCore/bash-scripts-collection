@@ -447,6 +447,13 @@ for cont in $ALLCONTAINER; do
             fail_item "${CONTAINERNAME}: unknown label datacore.backup.type='${BACKUP_TYPE}' (postgres|mariadb|mysql|none), detecting by image."
             DBTYPE=$(image_db_type "$IMAGE") ;;
     esac
+    # Database images set one of these; without a dump their files are copied live
+    if [ -z "$DBTYPE" ] && [ -z "$BACKUP_TYPE" ] && docker inspect \
+        --format '{{ range .Config.Env }}{{ . }}{{ "\n" }}{{ end }}' "$cont" 2>/dev/null \
+        | grep -cE '^(PGDATA|PG_VERSION|PG_MAJOR|MARIADB_VERSION|MYSQL_VERSION|MYSQL_MAJOR|PERCONA_VERSION|PS_VERSION|MONGO_VERSION)=' >/dev/null; then
+        echo "  ⚠️  ${CONTAINERNAME}: '${IMAGE}' looks like a database, but is not recognised – no dump."
+        echo "      Set the label datacore.backup.type (postgres|mariadb|mysql, or none to silence this)."
+    fi
 
     # ---------------------------------------------------------------
     # DATABASE DUMP – once per container, before and independent of the

@@ -107,9 +107,20 @@ trap 'rm -rf "$WORKDIR"; rm -f "${TARGET_DIR}/.${NAME}.part"' EXIT
 echo "=== backup-proxmoxconfig on ${HOST} — $(date '+%Y-%m-%d %H:%M:%S') ==="
 
 # --- TARGET ---
-mkdir -p "$TARGET_DIR"
+# Share not writable (automount with the file server down): with --copy-to the
+# second copy is still worth it, so build the archive in the work directory.
+if ! mkdir -p "$TARGET_DIR" || ! [ -w "$TARGET_DIR" ]; then
+    if [ -z "$COPY_TO" ]; then
+        echo "❌  ${TARGET_DIR} is not writable"
+        exit 1
+    fi
+    echo "❌  ${TARGET_DIR} is not writable — only the copy to ${COPY_TO} is made"
+    RC=1
+    TARGET_DIR="${WORKDIR}/_archive"
+    mkdir -p "$TARGET_DIR"
+fi
 mnt="$(findmnt -n -o TARGET --target "$TARGET_DIR" 2>/dev/null || echo /)"
-if [ "$mnt" = "/" ]; then
+if [ "$mnt" = "/" ] && [ "$RC" -eq 0 ]; then
     echo "⚠️  ${TARGET_DIR} is on the root filesystem (share not mounted?) — writing there anyway"
     RC=1
 fi

@@ -299,6 +299,17 @@ if [[ -n "$KPKG_VER" ]]; then
             PATCH_STATUS="not_patched"
         else
             PATCH_STATUS="not_tracked"
+            # Debian kernel outside the table (backports): its version starts
+            # with the upstream one. Ubuntu and Proxmox numbers do not tell.
+            if [[ "$KPKG_FLAVOUR" == "debian" ]]; then
+                KBASE="${KPKG_VER%%[-+]*}"
+                FIXED_VER=$(upstream_fixed "$KBASE")
+                if [[ -n "$FIXED_VER" ]]; then
+                    if ver_ge "$KBASE" "$FIXED_VER"; then PATCH_STATUS="patched"; else PATCH_STATUS="not_patched"; fi
+                elif ver_ge "$KBASE" "7.3"; then
+                    PATCH_STATUS="patched"
+                fi
+            fi
         fi
     fi
 elif [[ "$CONTAINER" != "none" && "$(uname -r)" =~ ^(7\.0\.[0-9]+-[0-9]+)-pve$ ]]; then
@@ -570,7 +581,9 @@ ExecStop=/usr/sbin/nft delete table ip ${NFT_TABLE}
 WantedBy=multi-user.target
 EOF
         systemctl daemon-reload
-        if systemctl enable --now "$NFT_UNIT" &>/dev/null && nft list table ip "$NFT_TABLE" &>/dev/null; then
+        # restart, not enable --now: the unit stays "active" when another
+        # nftables restart has flushed its rule
+        if systemctl enable "$NFT_UNIT" &>/dev/null && systemctl restart "$NFT_UNIT" &>/dev/null && nft list table ip "$NFT_TABLE" &>/dev/null; then
             ok "nftables rule active and persisted (${NFT_UNIT})"
         else
             warn "nftables rule could not be loaded – systemctl status ${NFT_UNIT}"

@@ -283,7 +283,7 @@ fi
 
 # Clean up unnecessary packages and cache
 echo "Cleaning up..."
-apt-get autoremove -y
+apt-get -o DPkg::Lock::Timeout=600 autoremove -y
 apt-get clean -y
 
 # Docker's firewall rules vanished during the upgrade (see above): restart
