@@ -132,23 +132,16 @@ yesno() {
     if [[ "$__answer" =~ ^[yYjJ] ]]; then printf -v "$1" y; else printf -v "$1" n; fi
 }
 
-# ask_secret <var> <question> <stored true|false>: never echoed, never logged
+# ask_secret <var> <question> <stored true|false>: never echoed, never logged.
+# Asked once: these are existing passwords, and the steps test them.
 ask_secret() {
-    local __pw="" __pw2=""
+    local __pw=""
     while true; do
-        if $3; then
-            read -r -s -p "  $2 (Enter = keep stored): " __pw || die "Input closed — aborted"
-            echo ""
-            [[ -n "$__pw" ]] || break
-        else
-            read -r -s -p "  $2: " __pw || die "Input closed — aborted"
-            echo ""
-            [[ -n "$__pw" ]] || { warn "A password is needed"; continue; }
-        fi
-        read -r -s -p "  Repeat: " __pw2 || die "Input closed — aborted"
+        read -r -s -p "  $2$($3 && echo " (Enter = keep stored)"): " __pw || die "Input closed — aborted"
         echo ""
-        [[ "$__pw" == "$__pw2" ]] && break
-        warn "The passwords differ — again"
+        [[ -z "$__pw" ]] || break
+        ! $3 || break
+        warn "A password is needed"
     done
     printf -v "$1" '%s' "$__pw"
 }
