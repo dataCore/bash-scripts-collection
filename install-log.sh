@@ -63,6 +63,9 @@
 #                     better: $O2_PASSWORD in the environment). Without both,
 #                     the password stored for the same user is kept, on a
 #                     terminal after a prompt where Enter keeps it.
+#   --ip <v4>         Host IP written to every record, instead of the current
+#                     one: for a host that gets its static address at the
+#                     next reboot (install-linux)
 #   --vlan <id>       Override auto-detected VLAN
 #   --org <name>      OpenObserve organization (default: default)
 #   -h, --help        Show this help
@@ -124,6 +127,7 @@ O2_USER=""
 O2_PASSWD=""
 O2_ORG=""              # empty: from datacore.conf with --update, else "default"
 VLAN_OVERRIDE=""
+IP_OVERRIDE=""
 
 # Filled in by the detection steps
 HOST_IP=""
@@ -168,6 +172,7 @@ parse_args() {
             --user)      need_value "$@"; O2_USER="$2"; shift 2 ;;
             --pass)      need_value "$@"; O2_PASSWD="$2"; shift 2 ;;
             --org)       need_value "$@"; O2_ORG="$2"; shift 2 ;;
+            --ip)        need_value "$@"; IP_OVERRIDE="$2"; shift 2 ;;
             --vlan)      need_value "$@"; VLAN_OVERRIDE="$2"; shift 2 ;;
             --docker)    OPT_DOCKER=true; shift ;;
             --proxmox)   OPT_PROXMOX=true; shift ;;
@@ -239,9 +244,14 @@ load_existing_install() {
 step_detect_network() {
     print_section "Network Detection"
 
-    HOST_IP=$(ip -4 addr show scope global up \
-        | awk '/inet / {print $2}' \
-        | head -1 | cut -d/ -f1)
+    if [[ -n "$IP_OVERRIDE" ]]; then
+        [[ "$IP_OVERRIDE" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "--ip ${IP_OVERRIDE}: not an IPv4 address"
+        HOST_IP="$IP_OVERRIDE"
+    else
+        HOST_IP=$(ip -4 addr show scope global up \
+            | awk '/inet / {print $2}' \
+            | head -1 | cut -d/ -f1)
+    fi
     [[ -n "$HOST_IP" ]] || die "Could not detect primary IPv4 address."
 
     if [[ -n "$VLAN_OVERRIDE" ]]; then

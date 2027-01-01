@@ -18,13 +18,17 @@
 #    4. install-mail           postfix satellite + test mail to root-to;
 #                              skipped when the relay is answered with "-"
 #                              (host without access to it, e.g. VLAN 40)
-#    5. install-mon            Zabbix agent 2 (PSK repeated in the summary)
-#    6. install-docker         Docker hosts only
-#    7. install-dockeradminagent   Docker hosts with Komodo only
+#    5. install-docker         Docker hosts only
+#    6. install-dockeradminagent   Docker hosts with Komodo only
+#    7. install-mon            Zabbix agent 2 (PSK repeated in the summary);
+#                              after Docker, to join the docker group
 #    8. install-log            Fluent Bit → OpenObserve (--docker on Docker hosts)
-#    9. Cron                   root crontab: update-system, on Docker hosts
-#                              update-docker-all and backup-docker-all
-#   10. install-network        static IPv4 (optional IPv6) + resolv.conf,
+#    9. install-backupmount    Docker hosts with a backup share only: CIFS
+#                              automount for backup-docker-all
+#   10. Cron                   root crontab: update-system, on Docker hosts
+#                              backup-docker-all (and update-docker-all where
+#                              the profile has a schedule for it)
+#   11. install-network        static IPv4 (optional IPv6) + resolv.conf,
 #                              Debian/ifupdown only; active after the reboot
 # Then a summary per step and the question to reboot.
 #
@@ -34,7 +38,7 @@
 #
 # Defaults come from the site profile, the answers of the last run from
 # /etc/datacore-install.conf (root-only, never a password). Passwords (SMTP,
-# OpenObserve) are asked on every run and given to the one script that needs
+# OpenObserve, backup share) are asked on every run and given to the one script that needs
 # them in its environment; Enter keeps the one already stored on the host.
 # In containers (LXC) swap, network, hostname and guest agent are skipped.
 #
@@ -62,18 +66,19 @@ CLOUD_HOSTNAME="/etc/cloud/cloud.cfg.d/99-datacore-hostname.cfg"
 P_NAME="" P_ADMIN_USER="" P_BANTIME="10m" P_DOMAIN="" P_DNS="" P_MONITOR=""
 P_MAIL_RELAY="" P_MAIL_USER="" P_MAIL_DOMAIN="" P_MAIL_ROOT_TO=""
 P_LOG_HOST="" P_LOG_USER="" P_LOG_ORG="default"
-P_KOMODO="n" P_KOMODO_CORE_IP="" P_BACKUP_TARGET=""
+P_KOMODO="n" P_KOMODO_CORE_IP="" P_KOMODO_KEY="" P_BACKUP_TARGET=""
+P_BACKUP_SHARE="" P_BACKUP_USER="" P_BACKUP_DOMAIN="" P_IPV6_PREFIX=""
 P_CRON_UPDATE="" P_CRON_UPDATE_LOG="" P_CRON_DOCKER_UPDATE="" P_CRON_DOCKER_UPDATE_LOG=""
 P_CRON_BACKUP="" P_CRON_BACKUP_LOG=""
 
 # --------------- Answers (saved to STATE_FILE, never a password) --------------
 S_PROFILE="" S_FQDN="" S_ADMIN_USER="" S_DOCKER="n" S_KOMODO="" S_KOMODO_CORE_IP=""
-S_KOMODO_KEY="" S_BACKUP_TARGET="" S_MONITOR="" S_MAIL_RELAY="" S_MAIL_USER=""
+S_KOMODO_KEY="" S_BACKUP_TARGET="" S_BACKUP_SHARE="" S_BACKUP_USER="" S_MONITOR="" S_MAIL_RELAY="" S_MAIL_USER=""
 S_MAIL_FROM="" S_MAIL_ROOT_TO="" S_LOG_HOST="" S_LOG_USER="" S_LOG_ORG=""
 S_NET="" S_NET_IFACE="" S_NET_ADDR="" S_NET_GW="" S_NET_DNS="" S_NET_SEARCH=""
-S_NET6="n" S_NET_ADDR6="" S_NET_GW6=""
+S_NET6="" S_NET_ADDR6="" S_NET_GW6=""
 STATE_KEYS=(S_PROFILE S_FQDN S_ADMIN_USER S_DOCKER S_KOMODO S_KOMODO_CORE_IP
-    S_KOMODO_KEY S_BACKUP_TARGET S_MONITOR S_MAIL_RELAY S_MAIL_USER S_MAIL_FROM
+    S_KOMODO_KEY S_BACKUP_TARGET S_BACKUP_SHARE S_BACKUP_USER S_MONITOR S_MAIL_RELAY S_MAIL_USER S_MAIL_FROM
     S_MAIL_ROOT_TO S_LOG_HOST S_LOG_USER S_LOG_ORG S_NET S_NET_IFACE S_NET_ADDR
     S_NET_GW S_NET_DNS S_NET_SEARCH S_NET6 S_NET_ADDR6 S_NET_GW6)
 
@@ -86,6 +91,7 @@ NET_POSSIBLE=false      # Debian with ifupdown, not a container
 KOMODO_CONFIGURED=false # periphery config exists: the agent is only updated
 SMTP_PW=""              # secrets: only ever in these variables
 O2_PW=""
+SMB_PW=""
 STEP_NAMES=()
 STEP_RESULTS=()
 FAILED=0
@@ -210,6 +216,11 @@ mail_pw_stored() {
     [[ "${cred%%:*}" == "$S_MAIL_USER" && -n "${cred#*:}" ]]
 }
 
+smb_pw_stored() {
+    grep -qxF "username=${S_BACKUP_USER}" /root/.smbBackupCredentials 2>/dev/null \
+        && grep -qE '^password=.+' /root/.smbBackupCredentials
+}
+
 log_pw_stored() {
     [[ -r /etc/fluent-bit/datacore.env ]] || return 1
     grep -qxF "o2_user=\"${S_LOG_USER}\"" /etc/fluent-bit/datacore.env \
@@ -259,8 +270,13 @@ ask_all() {
     done
     while true; do
         ask_req S_ADMIN_USER "Admin user (SSH key from pubkeys/)" "${S_ADMIN_USER:-$P_ADMIN_USER}"
-        [[ -s "${DIR}/pubkeys/${S_ADMIN_USER}.pub" ]] && break
-        warn "No ${DIR}/pubkeys/${S_ADMIN_USER}.pub — install-ssh needs it"
+        if [[ ! -s "${DIR}/pubkeys/${S_ADMIN_USER}.pub" ]]; then
+            warn "No ${DIR}/pubkeys/${S_ADMIN_USER}.pub — install-ssh needs it"
+        elif ! id "$S_ADMIN_USER" &>/dev/null; then
+            warn "No user ${S_ADMIN_USER} on this host — create it on another console first: adduser ${S_ADMIN_USER}"
+        else
+            break
+        fi
     done
 
     print_section "Role"
@@ -273,12 +289,13 @@ ask_all() {
             yesno S_KOMODO "Komodo agent (install-dockeradminagent)?" "${S_KOMODO:-$P_KOMODO}"
             if [[ "$S_KOMODO" == y ]]; then
                 ask_req S_KOMODO_CORE_IP "Komodo Core address(es)" "${S_KOMODO_CORE_IP:-$P_KOMODO_CORE_IP}"
-                ask_req S_KOMODO_KEY "Komodo Core public key (Komodo → Settings)" "$S_KOMODO_KEY"
+                ask_req S_KOMODO_KEY "Komodo Core public key (Komodo → Settings)" "${S_KOMODO_KEY:-$P_KOMODO_KEY}"
             fi
         fi
         if [[ -n "$P_CRON_BACKUP" ]]; then
             ask S_BACKUP_TARGET "Backup target for backup-docker-all (- = no backup job)" "${S_BACKUP_TARGET:-$P_BACKUP_TARGET}"
         fi
+        ask_backup_share
     fi
 
     print_section "Monitoring, Mail, Logs"
@@ -332,6 +349,34 @@ ask_all() {
         ok "Mail relay without login — no SMTP password"
     fi
     ask_secret O2_PW "OpenObserve password for ${S_LOG_USER}" "$(log_pw_stored && echo true || echo false)"
+    if [[ -n "$S_BACKUP_SHARE" ]]; then
+        ask_secret SMB_PW "SMB password for ${S_BACKUP_USER}" "$(smb_pw_stored && echo true || echo false)"
+    fi
+}
+
+# The CIFS share behind the backup target. %H in the profile is the hostname
+# without its generation (dataCoreWeb01 -> dataCoreWeb), so a successor host
+# keeps the folder.
+ask_backup_share() {
+    if [[ -z "$S_BACKUP_TARGET" || -z "${S_BACKUP_SHARE}${P_BACKUP_SHARE}" ]] || $IN_CONTAINER; then
+        S_BACKUP_SHARE="" S_BACKUP_USER=""
+        return 0
+    fi
+    local role share_default
+    role=$(sed -E 's/[0-9]+[ab]?$//' <<< "${S_FQDN%%.*}")
+    share_default="${S_BACKUP_SHARE:-${P_BACKUP_SHARE//%H/$role}}"
+    # An earlier run of this profile without share keeps that as default
+    if [[ -n "$STATE_PROFILE" && -z "$S_BACKUP_SHARE" ]]; then
+        share_default="-"
+    fi
+    info "The folder must exist on the file server"
+    ask S_BACKUP_SHARE "CIFS share for ${S_BACKUP_TARGET} (- = do not mount one)" "$share_default"
+    if [[ -n "$S_BACKUP_SHARE" ]]; then
+        ask_req S_BACKUP_USER "SMB account" "${S_BACKUP_USER:-$P_BACKUP_USER}"
+    else
+        S_BACKUP_USER=""
+        warn "Nothing will be mounted on ${S_BACKUP_TARGET} — unless you do it, backups land on the local disk"
+    fi
 }
 
 ask_network() {
@@ -362,7 +407,15 @@ ask_network() {
         | awk '!/deprecated/ {print $4; exit}') || true
     gw6=$(ip -6 route show default 2>/dev/null \
         | awk '{for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit }}') || true
-    yesno S_NET6 "Static IPv6 address too?" "${S_NET6:-n}"
+    # Server VLANs have neither SLAAC nor DHCPv6, so there is usually nothing
+    # to detect: derive it from the IPv4 address, <prefix>:<vlan>::<host>
+    local net6_default=n
+    if [[ -n "$P_IPV6_PREFIX" && "$S_NET_ADDR" =~ ^[0-9]+\.[0-9]+\.([0-9]+)\.([0-9]+)/ ]]; then
+        net6_default=y
+        addr6="${P_IPV6_PREFIX}:${BASH_REMATCH[1]}::${BASH_REMATCH[2]}/64"
+        gw6="${P_IPV6_PREFIX}:${BASH_REMATCH[1]}::1"
+    fi
+    yesno S_NET6 "Static IPv6 address too?" "${S_NET6:-$net6_default}"
     if [[ "$S_NET6" == y ]]; then
         ask_req S_NET_ADDR6 "IPv6 address/prefix" "${S_NET_ADDR6:-$addr6}"
         ask_req S_NET_GW6 "IPv6 gateway" "${S_NET_GW6:-$gw6}"
@@ -377,6 +430,7 @@ ask_network() {
 PLAN=()
 
 build_plan() {
+    local ip_flag=""
     PLAN=("ssh|install-ssh ${S_ADMIN_USER} --bantime ${P_BANTIME}")
     PLAN+=("base|hostname ${S_FQDN}, guest agent, vim, keyboard ch")
     PLAN+=("swap|install-swap")
@@ -387,7 +441,6 @@ build_plan() {
     else
         PLAN+=("mail|install-mail --relay ${S_MAIL_RELAY} --no-auth --from ${S_MAIL_FROM} --root-to ${S_MAIL_ROOT_TO} --test ${S_MAIL_ROOT_TO}")
     fi
-    PLAN+=("mon|install-mon ${S_MONITOR}")
     if [[ "$S_DOCKER" == y ]]; then
         PLAN+=("docker|install-docker")
         if [[ "$S_KOMODO" == y ]]; then
@@ -398,11 +451,14 @@ build_plan() {
             fi
         fi
     fi
+    [[ "$S_NET" != y ]] || ip_flag=" --ip ${S_NET_ADDR%/*}"
+    PLAN+=("mon|install-mon ${S_MONITOR}${ip_flag}")
     # No $(... && ...) in assignments: a false test there trips set -e
     local docker_flag="" v6_args=""
     [[ "$S_DOCKER" != y ]] || docker_flag=" --docker"
     [[ "$S_NET6" != y ]] || v6_args=" --address6 ${S_NET_ADDR6} --gateway6 ${S_NET_GW6}"
-    PLAN+=("log|install-log --host ${S_LOG_HOST} --user ${S_LOG_USER} --org ${S_LOG_ORG}${docker_flag}")
+    PLAN+=("log|install-log --host ${S_LOG_HOST} --user ${S_LOG_USER} --org ${S_LOG_ORG}${ip_flag}${docker_flag}")
+    [[ -z "$S_BACKUP_SHARE" ]] || PLAN+=("backup|install-backupmount --share ${S_BACKUP_SHARE} --user ${S_BACKUP_USER}${P_BACKUP_DOMAIN:+ --domain ${P_BACKUP_DOMAIN}} --mountpoint ${S_BACKUP_TARGET}")
     PLAN+=("cron|root crontab: $(cron_summary)")
     if [[ "$S_NET" == y ]]; then
         PLAN+=("network|install-network --iface ${S_NET_IFACE} --address ${S_NET_ADDR} --gateway ${S_NET_GW} --dns ${S_NET_DNS}${S_NET_SEARCH:+ --search ${S_NET_SEARCH}}${v6_args}")
@@ -419,6 +475,7 @@ show_plan() {
     echo ""
     [[ -z "$SMTP_PW" ]] || info "SMTP password: given (not shown)"
     [[ -z "$O2_PW" ]] || info "OpenObserve password: given (not shown)"
+    [[ -z "$SMB_PW" ]] || info "SMB password: given (not shown)"
     if [[ "$S_NET" == y ]]; then
         warn "The static address takes effect at the reboot at the end — be at a console for it"
     fi
@@ -638,7 +695,10 @@ with_env() {
 }
 
 run_all() {
-    local s="$DIR" log_flags=()
+    local s="$DIR" log_flags=() ip_flags=()
+    # The host still has its DHCP address while the steps run; print and log
+    # the one it gets with the reboot
+    [[ "$S_NET" != y ]] || ip_flags=(--ip "${S_NET_ADDR%/*}")
 
     # 1 — install-ssh asks before it hardens sshd: it keeps the terminal
     print_section "Step: ssh"
@@ -670,9 +730,9 @@ run_all() {
             --from "$S_MAIL_FROM" --root-to "$S_MAIL_ROOT_TO" --test "$S_MAIL_ROOT_TO"
     fi
 
-    run mon "${s}/install-mon.sh" "$S_MONITOR"
-
     if [[ "$S_DOCKER" == y ]]; then
+        # Its advice to set a static address is what the last step does
+        [[ "$S_NET" != y ]] || export DATACORE_NET_PLANNED=1
         run docker "${s}/install-docker.sh"
         if [[ "$S_KOMODO" == y ]]; then
             if $KOMODO_CONFIGURED; then
@@ -683,9 +743,18 @@ run_all() {
         fi
         log_flags=(--docker)
     fi
+    # After Docker: install-mon adds zabbix to the docker group
+    run mon "${s}/install-mon.sh" "$S_MONITOR" "${ip_flags[@]}"
 
     run log with_env O2_PASSWORD "$O2_PW" "${s}/install-log.sh" --host "$S_LOG_HOST" \
-        --user "$S_LOG_USER" --org "$S_LOG_ORG" "${log_flags[@]}"
+        --user "$S_LOG_USER" --org "$S_LOG_ORG" "${ip_flags[@]}" "${log_flags[@]}"
+
+    if [[ -n "$S_BACKUP_SHARE" ]]; then
+        local mnt=("${s}/install-backupmount.sh" --share "$S_BACKUP_SHARE" --user "$S_BACKUP_USER"
+            --mountpoint "$S_BACKUP_TARGET")
+        [[ -z "$P_BACKUP_DOMAIN" ]] || mnt+=(--domain "$P_BACKUP_DOMAIN")
+        run backup with_env SMB_PASSWORD "$SMB_PW" "${mnt[@]}"
+    fi
 
     run cron step_cron
 
@@ -726,6 +795,7 @@ summary() {
     if [[ -s /etc/zabbix/key.psk ]] && [[ " ${STEP_NAMES[*]} " == *" mon "* ]]; then
         echo -e "  ${BOLD}Zabbix frontend (host $(hostname -s)):${NC}"
         echo -e "    Server:        ${S_MONITOR}"
+        [[ "$S_NET" != y ]] || echo -e "    Interface:     ${S_NET_ADDR%/*}  port 10050"
         echo -e "    Encryption:    PSK"
         echo -e "    PSK identity:  $(hostname -s)"
         echo -e "    PSK:           ${GREEN}$(cat /etc/zabbix/key.psk)${NC}"

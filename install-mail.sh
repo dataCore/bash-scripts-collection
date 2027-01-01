@@ -99,6 +99,7 @@ RELAY_KEY=""        # [host]:port — the relayhost value and the sasl_passwd ke
 PASSWORD=""
 CHANGED=false
 BACKUP_DIR=""
+TEST_FAILED=false   # --test: still queued or refused; exit code 1 at the end
 
 # =============================================================================
 # Helpers
@@ -459,6 +460,7 @@ step_test() {
         postqueue -p | sed 's/^/      /'
         info "Reason is in the delay line above; also:"
         cmd "journalctl -t postfix/smtp -n 20 --no-pager"
+        TEST_FAILED=true
         return 0
     fi
 
@@ -469,6 +471,7 @@ step_test() {
         ok "Delivered to the relay: ${line#*relay=}"
     elif [[ -n "$line" ]]; then
         warn "Relay answer: ${line}"
+        TEST_FAILED=true
     else
         ok "Queue empty — the mail has left this host"
     fi
@@ -498,6 +501,7 @@ step_summary() {
         info "Mail for root stays local — add --root-to <address> to forward it"
     fi
     [[ -n "$BACKUP_DIR" ]] && info "Rollback: cp -a ${BACKUP_DIR}/* ${POSTFIX_DIR}/ && postmap ${SASL_FILE} && systemctl reload postfix"
+    [[ -z "$BACKUP_DIR" || ! -f "${BACKUP_DIR}/aliases" ]] || info "          cp -a ${BACKUP_DIR}/aliases /etc/aliases && newaliases"
     echo ""
     info "Test and check:"
     cmd "printf 'Subject: test\\n\\nok\\n' | sendmail you@example.com"
@@ -532,6 +536,10 @@ main() {
     step_apply
     step_test
     step_summary
+    if [[ "$TEST_FAILED" == true ]]; then
+        err "The configuration is written, but the test mail was not delivered — see above"
+        exit 1
+    fi
 }
 
 main "$@"

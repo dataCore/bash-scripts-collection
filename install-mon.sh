@@ -2,12 +2,14 @@
 # =============================================================================
 # install-mon.sh — dataCore Zabbix Agent2 Installation & Configuration
 # =============================================================================
-# Usage: install-mon.sh <monitoring-server> [--zabbix-version <X.Y>]
+# Usage: install-mon.sh <monitoring-server> [--zabbix-version <X.Y>] [--ip <v4>]
 #
 #   monitoring-server   Hostname/IP of Zabbix Server or Proxy
 #                       e.g. dataCoreMonitor, itpmonitor
 #   --zabbix-version    Zabbix repository release, default: 7.0 (LTS, matches
 #                       our Zabbix server). Only used when the repo is added.
+#   --ip                Interface address to print for Zabbix, default: the
+#                       current one (for a static address after the reboot)
 #
 # What this script does:
 #   1. Install Zabbix Agent2 from the official Zabbix repository (pinned release)
@@ -36,6 +38,7 @@ ZABBIX_PSK_FILE="/etc/zabbix/key.psk"
 LOG_FILE="/var/log/datacore-install.log"
 # Agent2 must not be newer than the server; ours runs Zabbix 7.0 LTS.
 ZABBIX_VERSION="7.0"      # overridden by --zabbix-version
+AGENT_IP=""               # --ip, else the current address (only printed)
 # ZABBIX_CONF_FILE is set after MON_SERVER is known (in check_args)
 
 # =============================================================================
@@ -80,6 +83,9 @@ check_args() {
                 [[ $# -ge 2 ]] || die "--zabbix-version requires a value (e.g. 7.0)"
                 [[ "$2" =~ ^[0-9]+\.[0-9]+$ ]] || die "Invalid --zabbix-version '$2' (expected X.Y, e.g. 7.0)"
                 ZABBIX_VERSION="$2"; shift 2 ;;
+            --ip)
+                [[ $# -ge 2 && "$2" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "--ip requires an IPv4 address"
+                AGENT_IP="$2"; shift 2 ;;
             *) die "Unknown argument: $1" ;;
         esac
     done
@@ -406,7 +412,7 @@ step_summary() {
     echo ""
     printf "  ${BOLD}%-20s${NC} %s\n" "Host name:"         "${AGENT_HOSTNAME}"
     printf "  ${BOLD}%-20s${NC} %s\n" "Visible name:"      "${AGENT_FQDN}"
-    printf "  ${BOLD}%-20s${NC} %s\n" "Agent interface:"   "$(ip -4 addr show scope global up | awk '/inet / {print $2}' | head -1 | cut -d/ -f1)  port 10050"
+    printf "  ${BOLD}%-20s${NC} %s\n" "Agent interface:"   "${AGENT_IP:-$(ip -4 addr show scope global up | awk '/inet / {print $2}' | head -1 | cut -d/ -f1)}  port 10050"
     printf "  ${BOLD}%-20s${NC} %s\n" "Encryption:"        "PSK"
     printf "  ${BOLD}%-20s${NC} %s\n" "PSK identity:"      "${AGENT_HOSTNAME}"
     echo ""

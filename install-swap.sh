@@ -277,6 +277,8 @@ step_inspect_existing() {
     local dev
     while read -r dev _; do
         [[ "$dev" == "$SWAPFILE" ]] && continue
+        # The installer writes UUID=...; compare and remove by device path
+        [[ "$dev" != UUID=* ]] || dev=$(blkid -U "${dev#UUID=}" 2>/dev/null || echo "$dev")
         # shellcheck disable=SC2076  # literal match is intended here
         if [[ ! " ${OLD_SWAPS[*]:-} " =~ " ${dev} " ]]; then
             warn "Old swap entry in fstab (inactive): ${BOLD}${dev}${NC}"

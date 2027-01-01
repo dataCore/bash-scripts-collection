@@ -355,6 +355,11 @@ netcheck_fix()  { NETCHECK_FIX+=("$1"); }
 
 netcheck_print_fix() {
     [[ ${#NETCHECK_FIX[@]} -gt 0 ]] || return 0
+    # The fix below would pin the current DHCP address
+    if [[ "${DATACORE_NET_PLANNED:-}" == 1 ]]; then
+        info "No action needed: install-linux sets the static address in its last step"
+        return 0
+    fi
     local l
     echo ""
     echo -e "  ${YELLOW}${BOLD}Manual fix — run it from a console (Proxmox/VM console), not over SSH alone:${NC}"
@@ -582,8 +587,9 @@ step_add_docker_repo() {
     # so no gpg --dearmor (and no gnupg package) is needed.
     if [[ ! -s "$DOCKER_KEYRING" ]]; then
         info "Fetching Docker GPG key..."
-        curl -fsSL "https://download.docker.com/linux/${DOCKER_DISTRO}/gpg" -o "$DOCKER_KEYRING"
-        chmod a+r "$DOCKER_KEYRING"
+        curl -fsSL "https://download.docker.com/linux/${DOCKER_DISTRO}/gpg" -o "${DOCKER_KEYRING}.tmp"
+        chmod a+r "${DOCKER_KEYRING}.tmp"
+        mv -f "${DOCKER_KEYRING}.tmp" "$DOCKER_KEYRING"   # never a partial key
         ok "GPG key saved to ${DOCKER_KEYRING}"
     fi
 

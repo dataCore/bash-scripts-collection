@@ -46,6 +46,7 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
 REQUIRED_PACKAGES=(
     openssh-server fail2ban figlet          # needed by this script
     python3-systemd                         # fail2ban journal backend
+    dbus                                    # timedatectl, hostnamectl
     sudo net-tools vim htop git wget curl gpg jq
 )
 
@@ -514,10 +515,10 @@ EOF
     info "Jail file: ${FAIL2BAN_JAIL}"
 
     # fail2ban-server configures jails asynchronously and exits on a bad jail
-    # a moment after systemd reports it started — wait for the socket instead.
+    # a moment after systemd reports it started — wait for the jail itself.
     local _
     for _ in {1..10}; do
-        fail2ban-client ping &>/dev/null && break
+        fail2ban-client status sshd &>/dev/null && break
         sleep 1
     done
     if fail2ban-client status sshd &>/dev/null; then
@@ -1078,8 +1079,9 @@ main() {
     check_username "$@"
     detect_pve_cluster
 
-    step_set_timezone
+    # Packages first: timedatectl needs dbus, which a minimal install can lack
     step_install_packages
+    step_set_timezone
     step_setup_group
     step_setup_sudo
     step_setup_git

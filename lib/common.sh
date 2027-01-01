@@ -13,6 +13,12 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 # shellcheck disable=SC2034
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
+# "su" without "-" keeps a user PATH without the admin tools
+case ":${PATH}:" in
+    *:/usr/sbin:*) ;;
+    *) export PATH="${PATH}:/usr/local/sbin:/usr/sbin:/sbin" ;;
+esac
+
 LOG_FILE="${LOG_FILE:-/var/log/datacore-install.log}"
 LOG_TAG="${LOG_TAG:-$(basename "$0" .sh)}"
 
@@ -45,7 +51,7 @@ print_header() {
     (( pad < 0 )) && pad=0
     left=$(( pad / 2 ))
     # install-linux runs several scripts in a row and keeps their output
-    [[ "${DATACORE_NO_CLEAR:-}" == 1 ]] || clear
+    [[ "${DATACORE_NO_CLEAR:-}" == 1 ]] || clear 2>/dev/null || true
     echo -e "${CYAN}${BOLD}"
     echo "  ╔$(printf '═%.0s' $(seq 1 "$width"))╗"
     printf '  ║%*s%s%*s║\n' "$left" "" "$title" "$(( pad - left ))" ""
@@ -72,11 +78,13 @@ apt_update() {
     errfile=$(mktemp)
     # shellcheck disable=SC2034  # read by install-docker
     APT_UPDATED=true
-    if apt-get update -qq 2>"$errfile"; then
+    # An unreachable mirror is only a warning for apt-get (exit code 0)
+    if apt-get update -qq 2>"$errfile" \
+        && ! grep -qE '^W:.*(https?|cdrom|file|mirror)[+:]' "$errfile"; then
         rm -f "$errfile"
         return 0
     fi
-    warn "apt-get update reported errors — likely a broken third-party repo:"
+    warn "apt-get update reported errors — a broken third-party repo, or no network/DNS:"
     grep -E '^(E|W):' "$errfile" | sed 's/^/      /' || sed 's/^/      /' "$errfile"
     rm -f "$errfile"
     return 0

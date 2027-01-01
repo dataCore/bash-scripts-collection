@@ -181,7 +181,9 @@ function Set-PrivateAcl([string]$Path, [string]$ExtraAccount, [string]$ExtraRigh
 
 # Account the service runs as, $null for LocalSystem (covered by SYSTEM)
 function Get-ServiceAccount {
-    $startName = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -ErrorAction SilentlyContinue).StartName
+    $service = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -ErrorAction SilentlyContinue
+    if (-not $service) { return $null }
+    $startName = $service.StartName
     if ($startName -and $startName -notin @('LocalSystem', 'NT AUTHORITY\SYSTEM')) { return $startName }
     return $null
 }
