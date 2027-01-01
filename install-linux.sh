@@ -802,9 +802,24 @@ summary() {
     echo ""
 }
 
+# net_pending [<path>...]: true if the ifupdown config is newer than the boot,
+# so it is not active yet. A repeated run changes nothing and needs no reboot.
+net_pending() {
+    local btime path mtime
+    [[ $# -gt 0 ]] || set -- /etc/network/interfaces /etc/network/interfaces.d /etc/network/interfaces.d/*
+    btime=$(awk '$1 == "btime" {print $2}' /proc/stat)
+    for path in "$@"; do
+        mtime=$(stat -c %Y "$path" 2>/dev/null) || continue
+        (( mtime <= btime )) || return 0
+    done
+    return 1
+}
+
 ask_reboot() {
     local answer default=n
-    [[ "$S_NET" == y && " ${STEP_NAMES[*]} " == *" network "* ]] && default=y
+    if [[ "$S_NET" == y && " ${STEP_NAMES[*]} " == *" network "* ]] && net_pending; then
+        default=y
+    fi
     if [[ "$default" == y ]]; then
         warn "The static network config takes effect with the reboot — run it from a console"
     fi
