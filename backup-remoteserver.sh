@@ -70,7 +70,8 @@ REMOTE_PATH=$2
 USER=${REMOTE_USER:-"sa_backup"}
 WRAPPER=${REMOTE_WRAPPER:-"/usr/local/sbin/pbs-remote-backup"}
 ARCHIVE="fileserver-backup.pxar"
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+# ServerAlive*: a dropped connection ends the job instead of hanging forever
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 
 echo "-"
 echo "Date:   $(date '+%Y-%m-%d %H:%M:%S')"

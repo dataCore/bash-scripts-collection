@@ -77,6 +77,16 @@ decompress() {
     esac
 }
 
+# Read a dump completely before the import: a truncated one would first drop
+# the live tables and only then fail.
+test_dump() {
+    echo "  Testing dump..."
+    if ! decompress "$1" >/dev/null; then
+        echo "❌ Dump is damaged or unreadable: $1"
+        exit 1
+    fi
+}
+
 # Judge a dump import by its exit code and stderr: DB clients may keep going
 # after errors and still exit 0 (psql) or only log failed documents
 # (mongorestore). Aborts with a summary unless the exit code is 0 and no stderr
@@ -569,6 +579,17 @@ fi
 # RESTORE DOCKER COMPOSE CONFIG
 if [ "$TYPE" == compose ]; then
     echo "📦 Restoring Docker Compose config..."
+    # The archive also holds bind mounts below the project dir (./data)
+    LIVEBINDS=""
+    for cont in $(docker ps -q --filter "label=com.docker.compose.project=$PROJECTNAME"); do
+        LIVEBINDS+=$(docker inspect --format '{{ $n := .Name }}{{ range .Mounts }}{{ if eq .Type "bind" }}{{ $n }} {{ .Source }}{{ "\n" }}{{ end }}{{ end }}' \
+            "$cont" 2>/dev/null | awk -v dir="$PWD/" 'index($0, " " dir) { sub(/^\//, ""); print "     " $0 }' || true)$'\n'
+    done
+    if grep -q '[^[:space:]]' <<< "$LIVEBINDS"; then
+        echo "⚠️  Running containers use files in this directory; restoring under a live"
+        echo "   database damages it. Stop the project first unless these are only config files:"
+        grep '[^[:space:]]' <<< "$LIVEBINDS"
+    fi
     # Overwrites docker-compose.yml, .env & co. in place: ask, and keep the
     # current files like the volume restore keeps the old volume.
     read -r -p "⚠️  Overwrite the files in '$PWD' with the backup? The current ones are saved first. (y/n): " CONFIRM
@@ -589,6 +610,7 @@ if [ "$TYPE" == compose ]; then
 elif [ "$TYPE" == mariadb ] || [ "$TYPE" == mysql ]; then
     if [ "$TYPE" == mariadb ]; then DBLABEL="MariaDB"; DBCLIENT=mariadb; else DBLABEL="MySQL"; DBCLIENT=mysql; fi
     echo "🐬 Restoring ${DBLABEL}..."
+    test_dump "$SELECTED"
     compose_up "$SERVICENAME"
     wait_healthy "$SERVICENAME" "$TYPE"
     # Verify the root password is available inside the container: MYSQL_ROOT_PASSWORD,
@@ -616,6 +638,7 @@ elif [ "$TYPE" == mariadb ] || [ "$TYPE" == mysql ]; then
 # RESTORE PostgreSQL
 elif [ "$TYPE" == postgres ]; then
     echo "🐘 Restoring PostgreSQL..."
+    test_dump "$SELECTED"
     compose_up "$SERVICENAME"
     wait_healthy "$SERVICENAME" postgres
     # shellcheck disable=SC2016
@@ -766,6 +789,7 @@ elif [ "$TYPE" == postgres ]; then
 # RESTORE MongoDB
 elif [ "$TYPE" == mongo ]; then
     echo "🍃 Restoring MongoDB..."
+    test_dump "$SELECTED"
     compose_up "$SERVICENAME"
     wait_healthy "$SERVICENAME" mongo
     # `mongodump --archive --gzip` gzips the whole archive stream: unpack it here
@@ -822,7 +846,7 @@ elif [ "$TYPE" == gitlab ]; then
 
     # Stop application services before restore
     dc exec -T "$SERVICENAME" bash -c \
-        "gitlab-ctl stop puma && gitlab-ctl stop sidekiq && gitlab-ctl status"
+        "gitlab-ctl stop puma && gitlab-ctl stop sidekiq && { gitlab-ctl status || true; }"
 
     dc exec -T "$SERVICENAME" bash -c \
         "gitlab-backup restore BACKUP=${BACKUP_TOKEN} force=yes"
@@ -861,6 +885,13 @@ elif [ "$TYPE" == volume ]; then
     if [[ "$OBJNAME" =~ ^[0-9a-f]{64}$ ]]; then
         echo "⚠️  '${OBJNAME}' is an anonymous volume: a recreated container gets a new"
         echo "   one and will not see this data. Copy it over by hand if it is needed."
+    fi
+    # driver_opts (NFS, CIFS, bind device): the data is not in Docker's own dir
+    DEVICE=$(docker volume inspect --format '{{index .Options "device"}}' "$OBJNAME" 2>/dev/null || true)
+    if [ -n "$DEVICE" ] && [ "$DEVICE" != "<no value>" ]; then
+        echo "❌ Volume '${OBJNAME}' lives on '${DEVICE}' (driver_opts)."
+        echo "   Mount that device and extract the archive there by hand: $SELECTED"
+        exit 1
     fi
     # Extracting while a container writes to the volume would mix old and new files.
     INUSE=$(docker ps -q --filter "volume=${OBJNAME}")

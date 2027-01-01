@@ -136,12 +136,12 @@ image_db_type() {
     ref="${ref#library/}"
     ref="${ref,,}"
     case "$ref" in
-        mariadb|bitnami/mariadb|linuxserver/mariadb)
+        mariadb|bitnami/mariadb|bitnamilegacy/mariadb|linuxserver/mariadb)
             echo mariadb ;;
-        mysql|mysql/mysql-server|bitnami/mysql)
+        mysql|mysql/mysql-server|bitnami/mysql|bitnamilegacy/mysql)
             echo mysql ;;
         postgres|timescale/timescaledb|timescale/timescaledb-ha|postgis/postgis|\
-        bitnami/postgresql|pgvector/pgvector|immich-app/postgres|tensorchord/pgvecto-rs)
+        bitnami/postgresql|bitnamilegacy/postgresql|pgvector/pgvector|immich-app/postgres|tensorchord/pgvecto-rs)
             echo postgres ;;
         gitlab/gitlab-ce|gitlab/gitlab-ee)
             echo gitlab ;;
@@ -357,6 +357,12 @@ fi
 
 # --- BACKUP DIRECTORIES ---
 BACKUPROOT="${2:-"/mnt/backup"}"
+# An automount whose server is down stays "autofs"; nothing can be written below
+timeout 60 ls "$BACKUPROOT/" >/dev/null 2>&1 || true
+if [ "$(findmnt -n -o FSTYPE -T "$BACKUPROOT" 2>/dev/null | tail -n 1)" == autofs ]; then
+    echo "❌ '${BACKUPROOT}' is an automount that cannot be mounted (file server down?) – no backup possible."
+    exit 1
+fi
 # A missing CIFS/NFS mount fills the local disk: warn, but back up anyway.
 # BACKUPROOT may be a subdir of a mount; it should just not live on the root fs.
 BACKUPMOUNT=$(findmnt -n -o TARGET -T "$BACKUPROOT" 2>/dev/null || true)
@@ -645,6 +651,29 @@ for cont in $ALLCONTAINER; do
             fail_item "Could not start container '${CONTAINERNAME}' again!"
         fi
         STOPPED_CONTAINER=""
+    fi
+done
+
+# =======================================================================
+# STOPPED CONTAINERS are not backed up. Report them, and fail the run for one
+# that is down by itself – its database would be missing without a trace:
+# killed for lack of memory, not startable (.State.Error), or on-failure with
+# its retries used up. always/unless-stopped restart a crashed container, so
+# an exited one was stopped by hand, whatever its exit code.
+for cont in $(docker ps -aq --filter "label=com.docker.compose.project=$PROJECTNAME" \
+    --filter status=exited --filter status=dead --filter status=created); do
+    IFS='|' read -r CONTAINERNAME EXITCODE OOM POLICY ONEOFF BACKUP_IGNORE STARTERR < <(docker inspect --format \
+        '{{.Name}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.HostConfig.RestartPolicy.Name}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "datacore.backup.ignore"}}|{{.State.Error}}' \
+        "$cont" 2>/dev/null || true) || continue
+    [ "${ONEOFF,,}" == "true" ] && continue
+    [ "${BACKUP_IGNORE,,}" == "true" ] && continue
+    CONTAINERNAME="${CONTAINERNAME#/}"
+    if [[ -n "$POLICY" && "$POLICY" != no ]] \
+        && { [ "$OOM" == true ] || [ -n "$STARTERR" ] \
+            || [[ "$POLICY" == on-failure && ! "$EXITCODE" =~ ^(0|137|143)$ ]]; }; then
+        fail_item "${CONTAINERNAME}: crashed (exit ${EXITCODE}), not backed up."
+    else
+        echo "  ⏭️  ${CONTAINERNAME}: not running, not backed up"
     fi
 done
 

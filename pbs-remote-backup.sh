@@ -79,7 +79,7 @@ if [ -f "$CONFIG_FILE" ]; then
 fi
 # Never readable through this wrapper, whatever the config says
 case "$REAL_PATH/" in
-    / | /etc/* | /root/* | /boot/* | /usr/* | /bin/* | /sbin/* | /lib*/* | \
+    // | /var/ | /etc/* | /root/* | /boot/* | /usr/* | /bin/* | /sbin/* | /lib*/* | \
     /var/lib/* | /var/backups/* | /proc/* | /sys/* | /dev/* | /run/*)
         die "path '$REAL_PATH' is a system directory and cannot be backed up through this wrapper."
         ;;
@@ -106,6 +106,11 @@ if [ -n "${PBS_REMOTE_ALLOWED_PATHS:-}" ]; then
     done
     [ "$allowed" == true ] || die "path '$REAL_PATH' is not in PBS_REMOTE_ALLOWED_PATHS ($CONFIG_FILE)."
 fi
+
+# An unmounted data disk leaves an empty mountpoint: an empty snapshot would
+# count as a good one and push the real ones out of the retention
+[ -n "$(find "$REAL_PATH" -mindepth 1 -maxdepth 1 -print -quit)" ] \
+    || die "path '$REAL_PATH' is empty (disk not mounted?)."
 
 [ -x "$CLIENT" ] || die "$CLIENT not found."
 

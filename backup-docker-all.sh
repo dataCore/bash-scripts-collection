@@ -57,6 +57,13 @@ echo "HOSTNAME=${HOSTNAME}"
 echo "CURRENTDATE=${TIMESTAMP}"
 echo "BACKUPDIR=${BACKUPDIR}"
 echo "BACKUPDURATIONDAYS=${BACKUPDURATIONDAYS}"
+# An automount (x-systemd.automount) whose server is down stays "autofs": nothing
+# can be written below it, so abort once instead of failing every project.
+timeout 60 ls "$BACKUPDIR/" >/dev/null 2>&1 || true
+if [ "$(findmnt -n -o FSTYPE -T "$BACKUPDIR" 2>/dev/null | tail -n 1)" == autofs ]; then
+    echo "❌ '${BACKUPDIR}' is an automount that cannot be mounted (file server down?) – no backup possible. Aborting."
+    exit 1
+fi
 # A missing CIFS/NFS mount fills the local disk: warn, but back up anyway.
 # BACKUPDIR may be a subdir of a mount; it should just not live on the root fs.
 BACKUPMOUNT=$(findmnt -n -o TARGET -T "$BACKUPDIR" 2>/dev/null || true)
@@ -102,8 +109,7 @@ if [ -n "$PBS_REPO" ]; then
     # the failed projects below, not by the ERR trap before them.
     if proxmox-backup-client backup \
         "${HOSTNAME}.pxar:${BACKUPDIR}/${HOSTNAME}" \
-        --repository "$PBS_REPO" \
-        --quiet; then
+        --repository "$PBS_REPO"; then
         END_PBS=$(date +%s)
         echo "✅ PBS upload completed in $((END_PBS - START_PBS))s"
     else
